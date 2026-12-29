@@ -405,6 +405,18 @@ const ACT = {
     if (!data?.url) { $('#tg').innerHTML = `<p class="out">${esc(msg || 'No se pudo conectar. Inténtalo de nuevo.')}</p>`; return; }
     $('#tg').innerHTML = `<p>Abre el bot y toca Iniciar. El enlace sirve por 15 minutos.</p><a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="${esc(data.url)}">Abrir en Telegram</a>`;
   },
+  remindset: async (el) => {
+    const { error } = await sb.from('telegram_links').update({ [el.dataset.k]: el.checked }).eq('user_id', state.user.id);
+    if (error) el.checked = !el.checked;
+    toast(error ? 'No se pudo cambiar el aviso' : el.checked ? 'Aviso activado' : 'Aviso apagado', error && 'error');
+  },
+  tgtest: async (el) => {
+    el.disabled = true;
+    const { error } = await sb.functions.invoke('reminders', { body: { action: 'test' } });
+    let m = 'Enviado, revisa tu Telegram';
+    if (error) { m = 'No se pudo enviar la prueba.'; try { m = (await error.context.json()).error || m; } catch { /* */ } }
+    el.disabled = false; toast(m, error && 'error');
+  },
   tgoff: async () => { const { error } = await sb.from('telegram_links').delete().eq('user_id', state.user.id); toast(error ? 'No se pudo desconectar' : 'Telegram desconectado', error && 'error'); settings(); }
 };
 function refreshQuick() { const i = $('[name=q]'); i.value = ui.draft; $('#read').innerHTML = quickRead(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
@@ -422,9 +434,9 @@ async function settings() {
   sb.from('user_phones').select('phone').maybeSingle().then(({ data, error }) => {
     if ($('#ph')) $('#ph').innerHTML = error ? 'No se pudo revisar tu celular.' : data ? `<p>${esc(data.phone)}, con la misma contraseña.</p><button class="btn quiet sm" style="margin-top:8px" data-a="phoneoff">Quitar</button>` : '<form data-form="phone" class="inline"><input name="phone" type="tel" autocomplete="tel" aria-label="Tu celular" placeholder="987 654 321" required><button class="btn sm">Guardar</button></form>';
   });
-  const { data, error } = await sb.from('telegram_links').select('chat_id').maybeSingle();
+  const { data, error } = await sb.from('telegram_links').select('chat_id,remind_bills,remind_close').maybeSingle();
   if (!$('#tg')) return;
-  $('#tg').innerHTML = error ? 'No se pudo revisar la conexión.' : data ? '<p>Conectado. Escríbele "cena 50, Jason 15" y aparece aquí.</p><button class="btn quiet sm" style="margin-top:8px" data-a="tgoff">Desconectar</button>' : '<p>Registra gastos con un mensaje, sin abrir la app.</p><button class="btn sm" style="margin-top:8px" data-a="tgconnect">Conectar Telegram</button>';
+  $('#tg').innerHTML = error ? 'No se pudo revisar la conexión.' : data ? '<p>Conectado. Escríbele "cena 50, Jason 15" y aparece aquí.</p>' + [['remind_bills', 'Avisarme un día antes de cada pago fijo'], ['remind_close', 'Mandarme el cierre del mes cada día 1']].map(([k, l]) => `<label class="check"><input type="checkbox" data-a="remindset" data-k="${k}" ${data[k] ? 'checked' : ''}><span>${l}</span></label>`).join('') + '<p>Llegan a las 9 de la mañana.</p><div class="tools" style="margin-top:8px"><button class="btn sm" data-a="tgtest">Enviarme una prueba</button><button class="btn quiet sm" data-a="tgoff">Desconectar</button></div>' : '<p>Registra gastos con un mensaje, sin abrir la app.</p><button class="btn sm" style="margin-top:8px" data-a="tgconnect">Conectar Telegram</button>';
 }
 
 document.addEventListener('click', (e) => {
