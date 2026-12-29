@@ -3,7 +3,7 @@ const URL_ = 'https://nbnnpxqytyfkikxybljk.supabase.co';
 const KEY_ = 'sb_publishable_rxbWeCK4PIGIs5XDx1HFgA_e9x56kMk';
 // lo que traia el enlace de recuperacion, antes de que Supabase limpie la direccion
 const hash = new URLSearchParams(location.hash.slice(1));
-export const link = { token: hash.get('recuperar'), recovery: hash.get('type') === 'recovery', failed: hash.has('error_code') || hash.has('error') };
+export const link = { token: hash.get('recuperar'), recovery: hash.get('type') === 'recovery', couple: hash.get('pareja'), failed: hash.has('error_code') || hash.has('error') };
 const lib = window.supabase || null;
 export const sb = lib ? lib.createClient(URL_, KEY_) : null;
 
@@ -17,7 +17,9 @@ const TABLES = {
   transactions: { key: (r) => r.id },
   debts: { key: (r) => r.id },
   budgets: { key: (r) => r.category, conflict: 'user_id,category', match: (r) => ({ category: r.category }) },
-  savings_goals: { key: (r) => r.id }
+  savings_goals: { key: (r) => r.id },
+  couple_members: { key: (r) => r.user_id, shared: true },
+  shared_expenses: { key: (r) => r.id, shared: true }
 };
 const NAMES = Object.keys(TABLES);
 export const state = { user: null, status: 'ok' };
@@ -86,11 +88,11 @@ async function doFlush() {
     setStatus('saving');
     let res;
     try {
-      if (op.up) res = await sb.from(op.t).upsert({ ...op.up, user_id: state.user.id }, TABLES[op.t].conflict ? { onConflict: TABLES[op.t].conflict } : undefined);
+      if (op.up) res = await sb.from(op.t).upsert(TABLES[op.t].shared ? op.up : { ...op.up, user_id: state.user.id }, TABLES[op.t].conflict ? { onConflict: TABLES[op.t].conflict } : undefined);
       else {
         let q = sb.from(op.t).delete();
         for (const [c, v] of Object.entries(op.del)) q = q.eq(c, v);
-        res = await q.eq('user_id', state.user.id);
+        res = await (TABLES[op.t].shared ? q : q.eq('user_id', state.user.id));
       }
     } catch (e) { res = { error: e }; }
     // sin codigo = no llego al servidor: se queda en la cola y se reintenta
@@ -107,7 +109,8 @@ function setStatus(s) { if (state.status !== s) { state.status = s; listeners.ch
 async function fetchAll(table, filter = (q) => q) {
   const rows = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await filter(sb.from(table).select('*').eq('user_id', state.user.id)).range(from, from + 999);
+    const base = sb.from(table).select('*');
+    const { data, error } = await filter(TABLES[table].shared ? base : base.eq('user_id', state.user.id)).range(from, from + 999);
     if (error) throw error;
     rows.push(...data);
     if (data.length < 1000) return rows;
@@ -135,7 +138,7 @@ async function doLoad() {
     if (error) console.error('Pagos fijos:', error);
     const since = new Date(); since.setDate(since.getDate() - 400);
     const order = { habit_logs: (q) => q.gte('log_date', localDate(since)).order('log_date') };
-    const all = await Promise.all(NAMES.map((n) => fetchAll(n, order[n] || (n === 'budgets' ? (q) => q.order('category') : n === 'user_progress' ? undefined : (q) => q.order('id')))));
+    const all = await Promise.all(NAMES.map((n) => fetchAll(n, order[n] || (n === 'budgets' ? (q) => q.order('category') : n === 'user_progress' || n === 'couple_members' ? undefined : (q) => q.order('id')))));
     // si cambiaste algo mientras descargaba, no lo pisamos
     if (state.user !== user || read(boxKey(), []).length) return false;
     NAMES.forEach((n, i) => { state[n] = all[i]; });

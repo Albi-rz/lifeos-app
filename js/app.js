@@ -19,6 +19,7 @@ const ICON = {
 };
 const NAV = [['mes', 'Mes'], ['hoja', 'Hoja'], ['amigos', 'Amigos'], ['fijos', 'Fijos'], ['habitos', 'Hábitos']];
 
+const known = () => ({ friends: state.friends, partner: M.partnerName() });
 let toastT;
 function toast(msg, kind, undo) {
   const el = $('#toast');
@@ -28,7 +29,7 @@ function toast(msg, kind, undo) {
   toastT = setTimeout(() => { el.className = ''; }, undo || kind === 'error' ? 6000 : 2600);
 }
 function change(fn, msg) {
-  const keep = structuredClone(Object.fromEntries(['friends', 'debts', 'transactions', 'recurring_transactions', 'budgets', 'savings_goals'].map((k) => [k, state[k]])));
+  const keep = structuredClone(Object.fromEntries(['friends', 'debts', 'transactions', 'recurring_transactions', 'budgets', 'savings_goals', 'shared_expenses'].map((k) => [k, state[k]])));
   try { const m = mutate(fn); if (msg !== null) toast(msg || m.result, 'ok', m.undo); return m; } catch (e) { Object.assign(state, keep); toast(e.message, 'error'); return null; }
 }
 
@@ -44,27 +45,31 @@ function splitBar(own, shares, label = 'Tú') {
 }
 const colorOf = (name, i = 0) => M.friendByName(name)?.color || M.FRIEND_COLORS[(state.friends.length + i) % M.FRIEND_COLORS.length];
 
+const PAIR = '#B4338A';
 // amigos para tocar en vez de escribir
 function friendChips() {
   const v = ui.draft, cut = v.lastIndexOf(','), typed = cut < 0 ? '' : norm(v.slice(cut + 1));
-  if (!state.friends.length || !/\d/.test(v)) return '';
-  const used = parseEntry(v, { friends: state.friends }).shares?.map((s) => s.name) || [];
+  if ((!state.friends.length && !M.partnerName()) || !/\d/.test(v)) return '';
+  const used = parseEntry(v, known()).shares?.map((s) => s.name) || [];
   const open = state.friends.filter((f) => !used.includes(f.name));
   const half = typed && !/\d/.test(typed);
   const list = (half ? open.filter((f) => [f.name, ...(f.aliases || [])].some((n) => norm(n).startsWith(typed))) : open).slice(0, 8);
-  return list.length ? `<div class="chips">${list.map((f) => `<button type="button" class="chip" data-a="pick" data-id="${f.id}"><i class="dot" style="background:${esc(f.color)}"></i>${esc(f.name)}</button>`).join('')}</div>` : '';
+  const pair = M.partnerName(), hasPair = pair && !['shared', 'sharedpay'].includes(parseEntry(v, known()).kind) && !used.length && (!half || norm(pair).startsWith(typed) || 'pareja'.startsWith(typed));
+  return list.length || hasPair ? `<div class="chips">${hasPair ? `<button type="button" class="chip" data-a="pickpair"><i class="dot" style="background:${PAIR}"></i>${esc(pair)}, a medias</button>` : ''}${list.map((f) => `<button type="button" class="chip" data-a="pick" data-id="${f.id}"><i class="dot" style="background:${esc(f.color)}"></i>${esc(f.name)}</button>`).join('')}</div>` : '';
 }
 function notes(p) {
   return p.doubts.map((d) => `<div class="doubt"><span>¿"${esc(d.name)}" es ${esc(d.like.name)}?</span><button type="button" class="btn sm" data-a="same" data-n="${esc(d.name)}" data-id="${d.like.id}">Sí, es ${esc(d.like.name)}</button><button type="button" class="btn quiet sm" data-a="other" data-n="${esc(d.name)}">Es otra persona</button></div>`).join('')
     + (p.news.length && p.kind !== 'payment' ? `<div class="read">Se agregará a tus amigos: ${esc(p.news.join(', '))}.</div>` : '');
 }
-const quickRead = () => { const v = ui.draft.trim() && parseEntry(ui.draft, { friends: state.friends }); return readEntry() + (v ? notes(v) : '') + friendChips(); };
+const quickRead = () => { const v = ui.draft.trim() && parseEntry(ui.draft, known()); return readEntry() + (v ? notes(v) : '') + friendChips(); };
 function readEntry() {
   const v = ui.draft;
   if (!v.trim()) return `<div class="read">También entiende "taxi 12 ayer", "cena 60 entre Jason y Aldair" o "Jason pagó 15".</div>`;
-  const p = parseEntry(v, { friends: state.friends });
+  const p = parseEntry(v, known());
   if (p.kind === 'error') return `<div class="read">${esc(p.message)}</div>`;
   const when = dayLabel(localDate(p.date));
+  if (p.kind === 'sharedpay') return `<div class="read">${esc(M.partnerName())} te pagó ${p.amount ? S(p.amount) : 'todo lo que te debía'}.</div>`;
+  if (p.kind === 'shared') return `<div class="read">${esc(p.concept)}, ${esc(M.catLabel(p.category))}, ${when.toLowerCase()}. En pareja: lo ven los dos.</div>${splitBar(money(p.amount - p.other), p.other ? [{ name: M.partnerName(), amount: p.other, color: PAIR }] : [])}`;
   if (p.kind === 'payment') return `<div class="read">${esc(p.friend)} te pagó ${p.amount ? S(p.amount) : 'todo lo que debía'}.</div>`;
   if (p.kind === 'debt') return `<div class="read">Te deben, por ${esc(p.concept.toLowerCase())}, ${when.toLowerCase()}.</div>${splitBar(0, p.shares.map((s, i) => ({ ...s, color: colorOf(s.name, i) })))}`;
   if (p.kind === 'income') return `<div class="read">Ingreso de ${S(p.amount)}: ${esc(p.concept)}, ${esc(M.catLabel(p.category))}, ${when.toLowerCase()}.</div>`;
@@ -90,7 +95,8 @@ function viewMes() {
   <div class="cols">
     <div class="stack">
       <section class="panel hero"><p class="soft">Gastaste ${now ? 'este mes' : 'en ' + monthName(ui.month, false)}</p><div class="fig">${S(s.own)}</div>
-        <p>${s.lent ? `Pagaste ${S(s.paid)}, pero ${S(s.lent)} eran de tus amigos.` : s.count ? 'Todo lo que pagaste fue tuyo.' : 'Escribe arriba tu primer gasto del mes.'}
+        <p>${s.lent ? `Pagaste ${S(s.paid)}, pero ${S(s.lent)} eran de tus amigos.` : s.shared ? '' : s.count ? 'Todo lo que pagaste fue tuyo.' : 'Escribe arriba tu primer gasto del mes.'}
+        ${s.shared ? ` Incluye ${S(s.shared)} de tu parte en gastos con ${esc(M.couple()?.other?.name || 'tu pareja')}.` : ''}
         ${diff === null || !s.own ? '' : diff === 0 ? ` Vas igual que en ${monthName(prev, false)}.` : ` ${Math.abs(diff)}% ${diff > 0 ? 'más' : 'menos'} que en ${monthName(prev, false)}.`}</p>
         ${s.lent ? splitBar(s.own, Object.entries(lentBy).map(([id, n]) => ({ name: M.friendById(+id)?.name || '?', color: M.friendById(+id)?.color, amount: money(n) }))) : ''}
         <p class="small soft" style="margin-top:8px">Ingresos ${S(s.income)}. Te ${s.income - s.own >= 0 ? 'quedan' : 'faltan'} ${S(Math.abs(money(s.income - s.own)))}.</p></section>
@@ -135,11 +141,31 @@ function viewAmigos() {
   return `<div class="top"><h1>Amigos</h1>${monthNav()}</div>
   <div class="sheetbar"><button class="btn" data-a="friend">Agregar amigo</button><button class="btn quiet" data-a="debt">Anotar deuda</button></div>
   ${s.lent ? `<p class="close-line">En ${monthName(ui.month, false)} pusiste ${S(money(s.lent))} por tus amigos. ${left ? `Ya te devolvieron ${S(money(s.paid))} y <b class="out">falta ${S(left)}</b>.` : '<b class="in">Ya te devolvieron todo.</b>'}</p>` : `<p class="close-line soft">En ${monthName(ui.month, false)} no pusiste nada por tus amigos.</p>`}
-  <div class="stack">${cards.map(({ f, owed, list }) => `<section class="friend"><header>${face(f, 'lg')}<div class="grow"><h2>${esc(f.name)}</h2>${f.aliases?.length ? `<span class="small soft">También ${esc(f.aliases.join(', '))}. </span>` : ''}<span class="${owed ? 'out' : 'in'}">${owed ? `Te debe ${S(owed)}` : 'Están a mano'}</span></div>
+  <div class="stack">${pairCard()}${cards.map(({ f, owed, list }) => `<section class="friend"><header>${face(f, 'lg')}<div class="grow"><h2>${esc(f.name)}</h2>${f.aliases?.length ? `<span class="small soft">También ${esc(f.aliases.join(', '))}. </span>` : ''}<span class="${owed ? 'out' : 'in'}">${owed ? `Te debe ${S(owed)}` : 'Están a mano'}</span></div>
     <div class="tools">${owed ? `<button class="btn sm" data-a="payall" data-id="${f.id}">Me pagó todo</button><button class="btn quiet sm" data-a="partial" data-id="${f.id}">Pagó una parte</button><button class="btn quiet sm" data-a="remind" data-id="${f.id}">Recordarle</button>` : ''}<button class="btn quiet sm" data-a="friend" data-id="${f.id}">Editar</button></div></header>
     ${list.length ? `<div class="rows">${list.map((d) => { const p = M.pending(d); return `<div class="row ${p <= 0 ? 'paid' : ''}"><label class="check"><input type="checkbox" data-a="toggle" data-id="${d.id}" ${p <= 0 ? 'checked' : ''}><span class="grow"><b>${esc(d.concept || 'Deuda')}</b><span class="small soft">${dayLabel(d.debt_date)}${p > 0 && d.paid_amount ? `, ya pagó ${S(d.paid_amount)}` : ''}${p <= 0 && d.paid_at ? `, pagó ${dayLabel(localDate(new Date(d.paid_at))).toLowerCase()}` : ''}</span></span></label><span class="num">${S(p > 0 ? p : d.amount)}</span>${d.transaction_id ? '' : `<button class="icon" data-a="deldebt" data-id="${d.id}" aria-label="Borrar deuda">×</button>`}</div>`; }).join('')}</div>` : ''}</section>`).join('')}
   ${state.friends.length ? '' : '<section class="panel"><p class="empty">Agrega a tus amigos con sus apodos. Así, escribas "Jason" o "Jeison", siempre se le anota a la misma persona.</p></section>'}
 </div>`;
+}
+
+const balanceText = (n, name) => (n > 0 ? `${name} te debe ${S(n)}` : n < 0 ? `Le debes ${S(-n)} a ${name}` : 'Están a mano');
+function pairCard() {
+  const c = M.couple();
+  if (c?.other) { const n = M.balance(); return `<section class="friend"><header>${face({ name: c.other.name, color: PAIR }, 'lg')}<div class="grow"><h2>Tú y ${esc(c.other.name)}</h2><span class="${n < 0 ? 'out' : 'in'}">${esc(balanceText(n, c.other.name))}</span></div><div class="tools"><button class="btn sm" data-a="go" data-v="pareja">Ver gastos en pareja</button></div></header></section>`; }
+  return `<section class="friend"><header>${face({ name: '2', color: PAIR }, 'lg')}<div class="grow"><h2>Gastos en pareja</h2><span class="soft">${c ? 'Falta que acepte tu invitación.' : 'Anoten juntos lo compartido. Lo personal sigue privado.'}</span></div><div class="tools"><button class="btn sm" data-a="invite">${c ? 'Enviar otra invitación' : 'Invitar a mi pareja'}</button></div></header></section>`;
+}
+function viewPareja() {
+  const c = M.couple();
+  if (!c?.other) { ui.view = 'amigos'; return viewAmigos(); }
+  const name = esc(c.other.name), n = M.balance(), list = M.sharedMonth(ui.month).sort((a, b) => b.day.localeCompare(a.day) || b.id - a.id);
+  const paid = (me) => money(list.filter((e) => e.kind !== 'payment' && M.paidByMe(e) === me).reduce((a, e) => a + e.amount, 0)), mine = paid(true), theirs = paid(false);
+  return `<div class="top"><h1>En pareja</h1>${monthNav()}</div>
+  ${c.open ? '' : `<p class="close-line">${name} dejó de compartir. Puedes ver lo anterior, pero ya no agregar gastos.</p>`}
+  <div class="cols"><div class="stack"><section class="panel hero"><p class="soft">${n > 0 ? `${name} te debe` : n < 0 ? `Le debes a ${name}` : `Tú y ${name}`}</p><div class="fig">${n ? S(Math.abs(n)) : 'A mano'}</div>
+    ${mine + theirs ? `<p>En ${monthName(ui.month, false)} gastaron ${S(money(mine + theirs))} juntos. Esto pagó cada uno:</p>${splitBar(mine, theirs ? [{ name: c.other.name, amount: theirs, color: PAIR }] : [])}` : `<p>Sin gastos en pareja en ${monthName(ui.month, false)}.</p>`}
+    ${c.open ? `<div class="tools" style="margin-top:12px"><button class="btn" data-a="shared">Agregar gasto</button>${n ? '<button class="btn quiet" data-a="settle">Registrar un pago</button>' : ''}</div>` : ''}</section></div>
+    <section class="panel"><header><h2>Movimientos</h2></header><div class="rows">${list.length ? list.map((e) => `<button class="row" ${c.open ? `data-a="shared" data-id="${e.id}"` : 'disabled'}><i class="dot" style="background:${e.kind === 'payment' ? 'var(--in)' : M.catColor(e.category)};margin:0"></i><span class="grow"><b>${e.kind === 'payment' ? (M.paidByMe(e) ? `Le pagaste a ${name}` : `${name} te pagó`) : esc(e.concept)}</b><span class="small soft">${dayLabel(e.day)}${e.kind === 'payment' ? '' : `, ${M.paidByMe(e) ? 'pagaste tú' : `pagó ${name}`}, tu parte ${S(M.sharedMine(e))}`}</span></span><span class="num">${S(e.amount)}</span></button>`).join('') : '<p class="empty">Lo que agregue cualquiera de los dos aparece aquí.</p>'}</div></section></div>
+  <p style="margin-top:20px"><button class="btn danger" data-a="leaveask">Dejar de compartir</button></p>`;
 }
 
 function viewFijos() {
@@ -171,7 +197,7 @@ function viewHabitos() {
   <section class="panel hero"><p class="soft">${TITLES.find(([m]) => lvl >= m)[1]}</p><div class="fig">Nivel ${lvl}</div><p class="soft">Te faltan ${XP - (xp % XP)} puntos para el siguiente. Cada hábito cumplido suma 10.</p><div class="meter" style="--c:var(--brand)"><i style="width:${xp % XP}%"></i></div></section></div>`;
 }
 
-const VIEWS = { mes: viewMes, hoja: viewHoja, amigos: viewAmigos, fijos: viewFijos, habitos: viewHabitos };
+const VIEWS = { mes: viewMes, hoja: viewHoja, amigos: viewAmigos, fijos: viewFijos, habitos: viewHabitos, pareja: viewPareja };
 const SYNC = { ok: 'Todo guardado', saving: 'Guardando…', offline: 'Sin conexión, se guardará luego' };
 
 function render() {
@@ -179,7 +205,7 @@ function render() {
   if (ui.view === 'hoja' && isEditing()) return;
   const el = document.activeElement, focusQ = el?.name === 'q' || el?.dataset?.input === 'search', pos = focusQ ? el.selectionStart : 0, name = el?.name;
   if (!$('.shell')) $('#app').innerHTML = `<div class="shell"><nav class="rail" aria-label="Secciones"><div class="brand"><img src="logo.svg" alt="" width="34" height="34">LifeOS</div><div class="nav"></div><div class="account"><span class="sync"></span><button class="link" data-a="settings">Ajustes</button></div></nav><main class="main"></main></div>`;
-  $('.nav').innerHTML = NAV.map(([k, l]) => `<button data-a="go" data-v="${k}" ${ui.view === k ? 'aria-current="page"' : ''}><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>${l}</button>`).join('');
+  $('.nav').innerHTML = NAV.map(([k, l]) => `<button data-a="go" data-v="${k}" ${ui.view === k || (k === 'amigos' && ui.view === 'pareja') ? 'aria-current="page"' : ''}><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>${l}</button>`).join('');
   renderSync();
   if (ui.view === 'hoja' && $('#sheet') && $('.month b')?.textContent === capF(monthName(ui.month))) return mountSheet($('#sheet'), ui.month, { notify: toast, query: ui.query });
   $('.main').innerHTML = VIEWS[ui.view]();
@@ -254,7 +280,7 @@ dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 const field = (label, name, value = '', attrs = '') => `<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const select = (label, name, opts, value) => `<label class="field">${label}<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
 const catOpts = (type, cur) => [...new Set([...(type === 'income' ? INCOME_CATS : EXPENSE_CATS), ...(cur ? [cur] : [])])].map((c) => [c, M.catLabel(c)]);
-const form = (title, name, id, body, { del, save = 'Guardar' } = {}) => open(`<h2>${title}</h2><form data-form="${name}" data-id="${id ?? ''}">${body}<div class="actions">${del ? `<button type="button" class="btn danger" data-a="${del}" data-id="${id}">Borrar</button>` : ''}<button type="button" class="btn quiet" data-a="close">Cancelar</button><button class="btn">${save}</button></div></form>`);
+const form = (title, name, id, body, { del, save = 'Guardar' } = {}) => open(`<h2>${title}</h2><form data-form="${name}" data-id="${id ?? ''}">${body}<div class="actions">${del ? `<button type="button" class="btn danger" data-a="${del}" data-id="${id}">Borrar</button>` : ''}<button type="button" class="btn quiet" data-a="${name === 'join' ? 'nojoin' : 'close'}">${name === 'join' ? 'No, gracias' : 'Cancelar'}</button><button class="btn">${save}</button></div></form>`);
 const TYPE = [['expense', 'Gasto'], ['income', 'Ingreso']];
 const byId = (t, id) => state[t].find((r) => r.id === +id);
 const amountOf = (v) => { const n = parseAmount(v); if (!(n > 0)) throw new Error('Escribe un monto mayor a cero.'); return n; };
@@ -276,11 +302,20 @@ const FORMS = {
     form(id ? 'Editar amigo' : 'Agregar amigo', 'friend', id, `${field('Nombre', 'name', f.name || '', 'required maxlength="60" placeholder="Jason"')}${field('Apodos u otras formas de escribirlo', 'aliases', (f.aliases || []).join(', '), 'placeholder="Jeison, Jay"')}${field('Celular, para recordarle por WhatsApp', 'phone', f.phone || '', 'type="tel" placeholder="987 654 321"')}${id && rest.length ? select('¿Está repetido? Únelo con', 'merge', [['', 'No está repetido'], ...rest.map((x) => [x.id, x.name])], '') : ''}`, { del: id && 'delfriend' });
   },
   partial(id) { const f = byId('friends', id); form(`${esc(f.name)} pagó una parte`, 'partial', id, `<p class="soft">Te debe ${S(M.owedBy(f.id))}. Se descuenta de lo más antiguo.</p>${field('Cuánto te pagó', 'amount', '', 'inputmode="decimal" required')}`); },
+  shared(id) {
+    const c = M.couple(), e = id ? byId('shared_expenses', id) : { category: 'Comida', payer: state.user.id };
+    if (e.kind === 'payment') return open(`<h2>${M.paidByMe(e) ? `Le pagaste a ${esc(c.other.name)}` : `${esc(c.other.name)} te pagó`}</h2><div class="body"><p>${S(e.amount)}, ${dayLabel(e.day).toLowerCase()}.</p><div class="actions"><button class="btn danger" data-a="delshared" data-id="${id}">Borrar</button><button class="btn" data-a="close">Listo</button></div></div>`);
+    const part = id ? (M.paidByMe(e) ? e.other_share : money(e.amount - e.other_share)) : '';
+    form(id ? 'Editar gasto en pareja' : 'Gasto en pareja', 'shared', id, `${field('Concepto', 'concept', e.concept || '', 'required maxlength="120" placeholder="Mercado"')}<div class="two">${field('Monto', 'amount', e.amount || '', 'inputmode="decimal" required')}${field('Fecha', 'day', e.day || localDate(), 'type="date" required')}</div><div class="two">${select('Quién pagó', 'payer', [[c.me.user_id, 'Tú'], [c.other.user_id, c.other.name]], e.payer)}${field(`Parte de ${esc(c.other.name)}`, 'part', part, 'inputmode="decimal" placeholder="La mitad"')}</div>${select('Categoría', 'category', catOpts('expense', e.category), e.category)}`, { del: id && 'delshared' });
+  },
+  settle() { const c = M.couple(), n = M.balance(); form(n > 0 ? `${esc(c.other.name)} te pagó` : `Le pagaste a ${esc(c.other.name)}`, 'settle', '', field('Cuánto', 'amount', Math.abs(n), 'inputmode="decimal" required')); },
+  invite() { const c = M.couple(); form('Invitar a mi pareja', 'invite', '', `<p class="soft">Los dos verán y podrán editar solo los gastos en pareja. Tus gastos, amigos y pagos fijos siguen siendo tuyos.</p>${field('Tu nombre, como lo verá tu pareja', 'name', c?.me.name || '', 'required maxlength="40"')}<div id="inv"></div>`, { save: 'Crear invitación' }); },
+  leaveask() { open(`<h2>¿Dejar de compartir?</h2><div class="body"><p>Ya no podrás ver los gastos en pareja y ninguno podrá agregar más. ${esc(M.couple().other.name)} conserva el historial. No se puede deshacer.</p><div class="actions"><button class="btn quiet" data-a="close">Seguir compartiendo</button><button class="btn danger" data-a="leave">Dejar de compartir</button></div></div>`); },
   debt() { form('Anotar una deuda', 'debt', '', `${field('Quién te debe', 'name', '', 'required list="names"')}<datalist id="names">${state.friends.map((f) => `<option value="${esc(f.name)}">`).join('')}</datalist><div class="two">${field('Cuánto', 'amount', '', 'inputmode="decimal" required')}${field('Fecha', 'day', localDate(), 'type="date" required')}</div>${field('Por qué', 'concept', '', 'placeholder="Préstamo"')}`); }
 };
 const SUBMIT = {
   quick(f) {
-    const p = parseEntry(ui.draft, { friends: state.friends });
+    const p = parseEntry(ui.draft, known());
     if (p.kind === 'error') { $('.read').textContent = p.message; $('.read').classList.add('bad'); return; }
     if (p.doubts.length) { $('.doubt').classList.add('ask'); $('.doubt button').focus(); return; }
     const text = ui.draft; ui.draft = '';
@@ -292,7 +327,7 @@ const SUBMIT = {
     return change(() => {
       const t = byId('transactions', id), amount = amountOf(d.amount);
       let shares = [];
-      if (d.friends?.trim()) { const p = parseEntry(`x ${amount}, ${d.friends}`, { friends: state.friends }); if (p.kind !== 'expense') throw new Error(p.message); shares = p.shares; }
+      if (d.friends?.trim()) { const p = parseEntry(`x ${amount}, ${d.friends}`, known()); if (p.kind !== 'expense') throw new Error(p.message); shares = p.shares; }
       t.name = d.name.trim(); t.amount = t.type === 'income' ? amount : -amount; t.category = d.category;
       if (d.day !== M.txDay(t)) t.created_at = M.toDate(d.day).toISOString();
       if (t.type !== 'income') M.setShares(t, shares);
@@ -327,6 +362,29 @@ const SUBMIT = {
       if (f) Object.assign(f, { name: n, aliases, phone }); else M.addFriend(n, aliases, phone);
     }, d.merge ? 'Amigos unidos' : 'Amigo guardado');
   },
+  shared(d, id) {
+    return change(() => {
+      const c = M.couple(), amount = amountOf(d.amount), part = d.part.trim() ? parseAmount(d.part) : Math.round(amount * 50) / 100;
+      if (!(part >= 0 && part <= amount)) throw new Error(`La parte de ${c.other.name} va de cero a ${S(amount)}.`);
+      const v = { concept: d.concept.trim(), category: d.category, amount, payer: d.payer, day: d.day }, other = d.payer === state.user.id ? part : money(amount - part);
+      if (id) Object.assign(byId('shared_expenses', id), v, { other_share: other }); else M.addShared({ ...v, other });
+      ui.month = d.day.slice(0, 7);
+    }, 'Gasto en pareja guardado');
+  },
+  settle(d) { return change(() => { const c = M.couple(), n = M.balance(), a = amountOf(d.amount); if (a > Math.abs(n)) throw new Error(`El saldo es ${S(Math.abs(n))}.`); M.addShared({ concept: 'Pago', amount: a, other: a, day: localDate(), payer: n > 0 ? c.other.user_id : c.me.user_id, kind: 'payment' }); }, 'Pago guardado'); },
+  async invite(d) {
+    const { data, error } = await sb.rpc('couple_invite', { p_name: d.name });
+    if (error) return toast(rpcErr(error), 'error');
+    const url = `${location.origin}${location.pathname}#pareja=${data}`, text = `Llevemos juntos nuestros gastos en LifeOS. Entra aquí, crea tu cuenta y acepta: ${url}`;
+    $('#inv').innerHTML = `<p>Invitación lista. Sirve una vez y dura 48 horas. Envíasela solo a tu pareja.</p><div class="tools" style="margin-top:10px"><a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(text)}">Enviar por WhatsApp</a><button type="button" class="btn quiet" data-a="copy" data-t="${esc(url)}">Copiar enlace</button></div>`;
+    load();
+  },
+  async join(d) {
+    const { data, error } = await sb.rpc('couple_join', { p_code: pendingInvite(), p_name: d.name });
+    if (error) { if (error.code) { forgetInvite(); dlg.close(); } return toast(rpcErr(error), 'error'); }
+    forgetInvite(); dlg.close(); await load();
+    setTimeout(() => { ACT.go({ dataset: { v: 'pareja' } }); toast(`Ya compartes gastos con ${data}`); }, 60); // despues de que el historial cierre el formulario
+  },
   async pass(d) {
     const { error } = await sb.auth.updateUser({ password: d.password });
     toast(error ? passErr(error) : 'Contraseña cambiada', error && 'error');
@@ -349,6 +407,7 @@ const ACT = {
   go: (el) => { if (ui.view !== el.dataset.v) history.pushState({ v: el.dataset.v }, ''); ui.view = el.dataset.v; ui.query = ''; render(); scrollTo(0, 0); },
   month: (el) => { ui.month = shiftMonth(ui.month, +el.dataset.d); render(); },
   close: () => dlg.close(),
+  nojoin: () => { forgetInvite(); dlg.close(); },
   authmode: () => { ui.auth = ui.auth === 'login' ? 'register' : 'login'; renderAuth(); },
   newrow: () => { ui.query = ''; $('[data-input=search]').value = ''; mountSheet($('#sheet'), ui.month, { notify: toast }); startNewRow(); },
   sheetundo: undoSheet,
@@ -378,6 +437,10 @@ const ACT = {
   forgot: () => renderForgot($('[name=email]')?.value.trim()),
   backlogin: () => { ui.auth = 'login'; renderAuth(); },
   pass: () => form('Cambiar contraseña', 'pass', '', passField('Nueva contraseña, mínimo 6 caracteres', 'new-password')),
+  pickpair: () => { ui.draft = ui.draft.replace(/[\s,]+[^\d,]*$/, '') + ' pareja'; refreshQuick(); },
+  delshared: (el) => { dlg.close(); change(() => drop('shared_expenses', el.dataset.id), 'Borrado para los dos'); },
+  copy: async (el) => { try { await navigator.clipboard.writeText(el.dataset.t); toast('Enlace copiado'); } catch { toast('No se pudo copiar', 'error'); } },
+  leave: async () => { await flush(); const { error } = await sb.rpc('couple_leave'); if (error) return toast(rpcErr(error), 'error'); dlg.close(); ui.view = 'amigos'; await load(); render(); toast('Ya no comparten gastos'); },
   pick: (el) => {
     const f = byId('friends', el.dataset.id), v = ui.draft, cut = v.lastIndexOf(','), tail = v.slice(cut + 1);
     ui.draft = (cut >= 0 && !/\d/.test(tail) ? v.slice(0, cut) : v.replace(/[\s,]+$/, '')) + `, ${f.name} `;
@@ -507,8 +570,14 @@ async function doAuth({ email, password, phone: rawPhone }, btn) {
     start(data.user);
   } catch (e) { renderAuth(AUTH_ERR.find(([r]) => r.test(e.message))?.[1] || e.message); }
 }
+const rpcErr = (e) => (e.code === 'P0001' ? e.message : /fetch|network/i.test(e.message) ? 'No hay conexión. Inténtalo otra vez.' : 'No se pudo completar. Inténtalo de nuevo.');
+// la invitacion espera aqui mientras la persona crea su cuenta
+if (link.couple) try { localStorage.setItem('lifeos_invitacion', link.couple); } catch { /* */ }
+const pendingInvite = () => { try { return localStorage.getItem('lifeos_invitacion') || link.couple; } catch { return link.couple; } };
+const forgetInvite = () => { link.couple = null; try { localStorage.removeItem('lifeos_invitacion'); } catch { /* */ } };
 function start(user) {
   state.user = user; loadLocal(); render(); load();
+  if (pendingInvite()) form('Gastos en pareja', 'join', '', `<p>Te invitaron a llevar gastos juntos. Los dos verán solo lo que anoten en pareja; lo demás sigue siendo tuyo.</p>${field('Tu nombre, como lo verá tu pareja', 'name', '', 'required maxlength="40"')}`, { save: 'Aceptar' });
   const celular = user.user_metadata?.celular; // lo escribio al crear la cuenta: se activa la primera vez que entra
   if (celular) sb.from('user_phones').upsert({ user_id: user.id, phone: celular }).then(({ error }) => {
     if (error && error.code !== '23505') return;

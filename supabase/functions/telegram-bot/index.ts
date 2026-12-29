@@ -8,7 +8,7 @@ const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 const COLORS = ['#0E8F73', '#C2410C', '#B4338A', '#1D74C4', '#8A6A00', '#6D4AD9', '#A83250', '#3F7A1F'];
 const S = (n: number) => `S/ ${n.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`;
-const HELP = 'Escríbeme así:\n\ncena 50, Jason 15, Aldair 20\ntaxi 12 ayer\ncena 60 entre Jason y Aldair\nJason me debe 15\nJason pagó 15\nsueldo 2500\n\n/deben  quién te debe\n/mes  cómo va tu mes';
+const HELP = 'Escríbeme así:\n\ncena 50, Jason 15, Aldair 20\ntaxi 12 ayer\ncena 60 entre Jason y Aldair\nJason me debe 15\nJason pagó 15\nmercado 80 pareja\nsueldo 2500\n\n/deben  quién te debe\n/mes  cómo va tu mes';
 
 let last = 0;
 const newId = () => (last = Math.max(last + 1, Date.now() * 1000 + Math.floor(Math.random() * 900)));
@@ -71,11 +71,18 @@ async function openDebts(user_id: string, friend_id?: number) {
 }
 const left = (ds: any[]) => money(ds.reduce((a, d) => a + d.amount - d.paid_amount, 0));
 
+// null si no comparte gastos con nadie
+async function pairOf(user_id: string, from = '1900-01-01', to = '1900-01-01') {
+  return must(await db.rpc('couple_summary', { p_user: user_id, p_from: from, p_to: to })) as any;
+}
+const pairLine = (c: any) => c && Number(c.balance) ? (c.balance > 0 ? `En pareja, ${c.partner} te debe ${S(money(c.balance))}.` : `En pareja, le debes ${S(money(-c.balance))} a ${c.partner}.`) : '';
+
 async function owedText(user_id: string) {
   const [fs, ds] = [await friendsOf(user_id), await openDebts(user_id)];
   const lines = fs.map((f) => ({ f, ds: ds.filter((d) => d.friend_id === f.id) })).filter((x) => x.ds.length).sort((a, b) => left(b.ds) - left(a.ds))
     .map(({ f, ds }) => `${f.name}: ${S(left(ds))} (${ds.slice(0, 4).map((d) => d.concept.toLowerCase()).join(', ')}${ds.length > 4 ? '…' : ''})`);
-  return lines.length ? `Te deben ${S(left(ds))}\n\n${lines.join('\n')}` : 'Nadie te debe nada.';
+  const pair = pairLine(await pairOf(user_id));
+  return [lines.length ? `Te deben ${S(left(ds))}\n\n${lines.join('\n')}` : pair ? '' : 'Nadie te debe nada.', pair].filter(Boolean).join('\n\n');
 }
 async function monthText(user_id: string) {
   const now = limaNow();
@@ -94,14 +101,17 @@ async function monthText(user_id: string) {
     const mine = a - (lent.get(t.id) ?? 0);
     paid += a; own += mine; cats[t.category] = (cats[t.category] ?? 0) + mine;
   }
+  const c = await pairOf(user_id, `${month}-01`, to.slice(0, 10));
+  let both = 0;
+  for (const [cat, n] of Object.entries(c?.cats ?? {})) { both += Number(n); own += Number(n); cats[cat] = (cats[cat] ?? 0) + Number(n); }
   const top = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([c, n]) => `${c === 'Educacion' ? 'Educación' : c}: ${S(money(n))}`);
-  return `Este mes gastaste ${S(money(own))}${paid > own ? `, y pusiste ${S(money(paid - own))} por tus amigos` : ''}.${inc ? `\nIngresos: ${S(money(inc))}` : ''}${top.length ? '\n\n' + top.join('\n') : ''}`;
+  return `Este mes gastaste ${S(money(own))}${paid > own ? `, y pusiste ${S(money(paid - own))} por tus amigos` : ''}.${both ? `\nIncluye ${S(money(both))} de tu parte con ${c.partner}.` : ''}${inc ? `\nIngresos: ${S(money(inc))}` : ''}${top.length ? '\n\n' + top.join('\n') : ''}`;
 }
 
 async function register(chat: number, user_id: string, line: string) {
-  const fs = await friendsOf(user_id);
+  const fs = await friendsOf(user_id), c = await pairOf(user_id);
   const today = limaNow();
-  const p: any = parseEntry(line, { friends: fs, today });
+  const p: any = parseEntry(line, { friends: fs, today, partner: c?.partner });
   if (p.kind === 'error') return say(chat, p.message);
   if (p.doubts.length) { // la frase viaja en el propio mensaje, asi la respuesta sabe que registrar
     const { name, like } = p.doubts[0];
@@ -110,6 +120,15 @@ async function register(chat: number, user_id: string, line: string) {
   const when = day(p.date), isToday = when === day(today);
   const created_at = isToday ? new Date().toISOString() : `${when}T17:00:00Z`;
   const suffix = isToday ? '' : ` (${when.split('-').reverse().slice(0, 2).join('/')})`;
+
+  if (p.kind === 'shared' || p.kind === 'sharedpay') {
+    const pay = p.kind === 'sharedpay', owed = money(c.balance), n = pay ? p.amount ?? owed : p.amount, id = newId();
+    if (pay && owed <= 0) return say(chat, `${c.partner} no te debe nada.`);
+    if (pay && n > owed) return say(chat, `${c.partner} solo te debe ${S(owed)}.`);
+    must(await db.from('shared_expenses').insert({ id, couple_id: c.couple_id, payer: pay ? c.partner_id : user_id, kind: pay ? 'payment' : 'expense', concept: pay ? 'Pago' : p.concept.slice(0, 120), category: pay ? 'Otra' : p.category, amount: n, other_share: pay ? n : p.other, day: when }));
+    const after = pairLine(await pairOf(user_id)) || 'Están a mano.';
+    return say(chat, `${pay ? `${c.partner} te pagó ${S(n)}` : `En pareja: ${p.concept} ${S(n)}${suffix}\nTu parte: ${S(money(n - p.other))}. La de ${c.partner}: ${S(p.other)}`}\n\n${after}`, `s:${id}`);
+  }
 
   if (p.kind === 'payment') {
     const f = findFriend(fs, p.friend);
@@ -179,7 +198,7 @@ async function handle(u: any) {
     const [k, ids] = String(u.callback_query.data ?? '').split(':');
     if (k === 'y' || k === 'n') {
       const line = String(msg.text ?? '').split('\n')[0], fs = await friendsOf(user_id);
-      const name = (parseEntry(line, { friends: fs, today: limaNow() }) as any).doubts?.[0]?.name;
+      const name = (parseEntry(line, { friends: fs, today: limaNow(), partner: (await pairOf(user_id))?.partner }) as any).doubts?.[0]?.name;
       await tg('answerCallbackQuery', { callback_query_id: u.callback_query.id });
       if (!name || !/\?$/.test(msg.text)) return;
       const f = fs.find((x) => x.id === Number(ids));
@@ -190,6 +209,7 @@ async function handle(u: any) {
       return register(chat, user_id, line);
     }
     const list = (ids ?? '').split(',').map(Number).filter(Number.isSafeInteger);
+    if (list.length && k === 's') { const c = await pairOf(user_id); if (c) must(await db.from('shared_expenses').delete().eq('couple_id', c.couple_id).in('id', list)); }
     if (list.length && (k === 't' || k === 'd')) must(await db.from(k === 't' ? 'transactions' : 'debts').delete().eq('user_id', user_id).in('id', list));
     await tg('answerCallbackQuery', { callback_query_id: u.callback_query.id, text: 'Deshecho' });
     return tg('editMessageText', { chat_id: chat, message_id: msg.message_id, text: `Deshecho. ${String(msg.text ?? '').split('\n')[0]}` });

@@ -111,7 +111,9 @@ export function parseEntry(input, opts = {}) {
   }
   return p;
 }
-function parse(input, { friends = [], today = new Date() } = {}) {
+// partner: nombre de tu pareja si compartes gastos; "pareja" siempre se refiere a ella
+function parse(input, { friends = [], partner = null, today = new Date() } = {}) {
+  const isPartner = (n) => !!partner && ['pareja', 'mi pareja', norm(partner)].includes(norm(n));
   const err = (message) => ({ kind: 'error', message });
   const known = (n) => findFriend(friends, n)?.name;
   const nameOf = (n) => known(n) || cap(n.toLowerCase());
@@ -124,6 +126,7 @@ function parse(input, { friends = [], today = new Date() } = {}) {
   if (m) {
     const amount = m[2] ? parseAmount(m[2]) : null;
     if (amount === 0) return err('El monto tiene que ser mayor a cero.');
+    if (isPartner(cleanName(m[1]))) return { kind: 'sharedpay', amount, date };
     return { kind: 'payment', friend: nameOf(cleanName(m[1])), amount, date };
   }
 
@@ -133,6 +136,12 @@ function parse(input, { friends = [], today = new Date() } = {}) {
   if (m) {
     equal = m[2].split(/\s*,\s*|\s+[ye]\s+/i).map(cleanName).filter((n) => n && !/^(yo|mi|conmigo)$/i.test(n));
     text = m[1];
+  }
+
+  let shared = false;
+  if (partner && !equal) {
+    const t = text.replace(/(^|[\s,]+)(?:en\s+|mi\s+)?pareja(?=\s|,|$)(?!\s*(?:s\/\.?\s*)?\d)/i, ' ').replace(/^[\s,]+|[\s,]+$/g, '');
+    if (t !== text.trim() && /\d/.test(t) && !/\bdeben?\b/i.test(t)) { shared = true; text = t; }
   }
 
   // pares texto + numero
@@ -157,6 +166,10 @@ function parse(input, { friends = [], today = new Date() } = {}) {
     const shares = pairs.map((p) => ({ name: nameOf(cleanName(p.name.replace(/\b(me\s+)?deben?\b.*$/i, ''))), amount: p.amount }));
     if (shares.some((s) => !s.name)) return err('Falta el nombre de quien te debe.');
     const why = pairs[0].name.match(/\bdeben?\s+(?:por|de)\s+(.+)$/i) || pairs[0].name.match(/\s(?:por|de)\s+(?:la |el |un |una )?([^\d]+)$/i);
+    if (shares.some((s) => isPartner(s.name))) {
+      if (shares.length > 1) return err('Anota lo de tu pareja en una línea aparte.');
+      return { kind: 'shared', concept: why ? capFirst(why[1].trim()) : 'Préstamo', amount: shares[0].amount, other: shares[0].amount, category: guessCategory(why?.[1] || ''), date };
+    }
     return { kind: 'debt', shares, concept: why ? capFirst(why[1].trim()) : 'Préstamo', date };
   }
 
@@ -192,5 +205,10 @@ function parse(input, { friends = [], today = new Date() } = {}) {
   }
   const total = money(merged.reduce((a, s) => a + s.amount, 0));
   if (total > first.amount) return err(`Tus amigos suman S/ ${total}, más que el gasto de S/ ${first.amount}.`);
+  const theirs = merged.filter((s) => isPartner(s.name));
+  if (shared || theirs.length) {
+    if (merged.length > theirs.length) return err('Un gasto en pareja va sin otros amigos.');
+    return { kind: 'shared', concept, amount: first.amount, other: theirs.length ? money(theirs.reduce((a, s) => a + s.amount, 0)) : Math.round(first.amount * 50) / 100, category, date };
+  }
   return { kind: 'expense', concept, amount: first.amount, category, shares: merged, date };
 }

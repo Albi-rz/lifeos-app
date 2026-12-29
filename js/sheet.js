@@ -82,7 +82,7 @@ function draw() {
           return `<td data-c="${j}" role="gridcell" class="${[c.num && 'num', on && 'on', inBox && (box.r1 !== box.r2 || box.c1 !== box.c2) && 'sel', c.ro && 'ro', c.f === 'amount' && r.type === 'income' && 'inc'].filter(Boolean).join(' ')}">${body}</td>`;
         }).join('')}<td class="rowdel">${r.empty ? '' : `<button type="button" data-del="${k}" aria-label="Borrar fila ${i + 1}">×</button>`}</td></tr>`;
       }).join('')}</tbody>
-      <tfoot><tr><th></th><td colspan="4">Gastos del mes${query ? ' (lo filtrado)' : ''}</td><td class="num">${fmt(sum((r) => (r.tx && r.type === 'expense' ? r.amount : 0)))}</td><td class="num lentsum">${fmt(sum((r) => (r.tx && r.type === 'expense' ? r.amount - r.mine : 0)))}</td><td class="num">${fmt(sum((r) => (r.tx && r.type === 'expense' ? r.mine : 0)))}</td><td></td></tr></tfoot>
+      <tfoot><tr><th></th><td colspan="4">Tus gastos del mes${query ? ' (lo filtrado)' : ''}</td><td class="num">${fmt(sum((r) => (r.tx && r.type === 'expense' ? r.amount : 0)))}</td><td class="num lentsum">${fmt(sum((r) => (r.tx && r.type === 'expense' ? r.amount - r.mine : 0)))}</td><td class="num">${fmt(sum((r) => (r.tx && r.type === 'expense' ? r.mine : 0)))}</td><td></td></tr></tfoot>
       </table></div>`;
   const w = root.querySelector('.sheet-scroll');
   [w.scrollLeft, w.scrollTop] = keep;

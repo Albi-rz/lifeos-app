@@ -39,8 +39,32 @@ export function monthSummary(month) {
     s.paid += a; s.lent += l; s.own += a - l;
     s.cats[t.category] = (s.cats[t.category] || 0) + a - l;
   }
-  for (const k of ['income', 'paid', 'own', 'lent']) s[k] = money(s[k]);
+  s.shared = 0;
+  for (const e of sharedMonth(month)) {
+    const a = sharedMine(e);
+    if (!a) continue;
+    s.shared += a; s.own += a; s.count++; s.cats[e.category] = (s.cats[e.category] || 0) + a;
+  }
+  for (const k of ['income', 'shared', 'paid', 'own', 'lent']) s[k] = money(s[k]);
   return s;
+}
+
+// ---- pareja ----
+export function couple() {
+  const me = state.couple_members.find((m) => m.user_id === state.user?.id && !m.left_at), other = state.couple_members.find((m) => m.user_id !== state.user?.id);
+  return me ? { me, other, open: !!other && !other.left_at } : null;
+}
+export const partnerName = () => { const c = couple(); return c?.open ? c.other.name : null; };
+export const paidByMe = (e) => e.payer === state.user.id;
+export const sharedMine = (e) => (e.kind === 'payment' ? 0 : money(paidByMe(e) ? e.amount - e.other_share : e.other_share));
+export const sharedMonth = (month) => state.shared_expenses.filter((e) => inMonth(e.day, month));
+export const balance = () => money(state.shared_expenses.reduce((a, e) => a + (paidByMe(e) ? e.other_share : -e.other_share), 0));
+export function addShared({ concept, category = 'Otra', amount, other, day, payer = state.user.id, kind = 'expense' }) {
+  const c = couple();
+  if (!c?.open) throw new Error('Primero invita a tu pareja en Amigos.');
+  const e = { id: newId(), couple_id: c.me.couple_id, payer, kind, concept, category, amount, other_share: other, day };
+  state.shared_expenses.push(e);
+  return e;
 }
 
 export function ensureFriend(name) {
@@ -132,6 +156,15 @@ export function applyEntry(p) {
   if (p.kind === 'debt') {
     for (const s of p.shares) state.debts.push({ id: newId(), friend_id: ensureFriend(s.name).id, transaction_id: null, concept: p.concept, amount: s.amount, paid_amount: 0, paid_at: null, debt_date: day });
     return 'Deuda guardada';
+  }
+  if (p.kind === 'shared') { addShared({ concept: p.concept, category: p.category, amount: p.amount, other: p.other, day }); return `${p.concept} guardado para los dos`; }
+  if (p.kind === 'sharedpay') {
+    const c = couple(), owed = balance();
+    if (owed <= 0) throw new Error(`${c.other.name} no te debe nada.`);
+    const n = p.amount ?? owed;
+    if (n > owed) throw new Error(`${c.other.name} solo te debe S/ ${owed}.`);
+    addShared({ concept: 'Pago', amount: n, other: n, day, payer: c.other.user_id, kind: 'payment' });
+    return `Pago de ${c.other.name} guardado`;
   }
   const f = friendByName(p.friend);
   if (!f) throw new Error(`No tienes a nadie llamado ${p.friend}.`);

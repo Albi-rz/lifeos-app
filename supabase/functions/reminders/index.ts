@@ -45,12 +45,14 @@ async function spent(user_id: string, month: string) {
   const ds = await all(() => db.from('debts').select('id,transaction_id,amount').eq('user_id', user_id).not('transaction_id', 'is', null).gte('debt_date', `${month}-01`).lt('debt_date', `${addMonths(month, 1)}-01`).order('id'));
   const lent = new Map<number, number>();
   for (const d of ds) lent.set(d.transaction_id, (lent.get(d.transaction_id) ?? 0) + d.amount);
-  const s = { own: 0, lent: 0, income: 0, cats: {} as Record<string, number>, count: tx.length };
+  const s = { own: 0, lent: 0, income: 0, cats: {} as Record<string, number>, count: tx.length, pair: null as any, both: 0 };
   for (const t of tx) {
     const a = Math.abs(t.amount), l = lent.get(t.id) ?? 0;
     if (t.type === 'income') { s.income += a; continue; }
     s.own += a - l; s.lent += l; s.cats[t.category] = (s.cats[t.category] ?? 0) + a - l;
   }
+  s.pair = must(await db.rpc('couple_summary', { p_user: user_id, p_from: `${month}-01`, p_to: `${addMonths(month, 1)}-01` }));
+  for (const [c, n] of Object.entries(s.pair?.cats ?? {})) { s.both += Number(n); s.own += Number(n); s.cats[c] = (s.cats[c] ?? 0) + Number(n); s.count++; }
   return s;
 }
 async function closeText(user_id: string, month: string, partial = false) {
@@ -61,12 +63,13 @@ async function closeText(user_id: string, month: string, partial = false) {
   if (!s.count && !owe.length) return '';
   const diff = !partial && p.own > 0 ? Math.round(((s.own - p.own) / p.own) * 100) : 0;
   const cats = Object.entries(s.cats).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, n]) => `${c === 'Educacion' ? 'Educación' : c}: ${S(n)}`);
-  const left = money(s.income - s.own);
+  const left = money(s.income - s.own), bal = Number(s.pair?.balance ?? 0);
   return [
     `${partial ? `Así va ${monthName(month)}` : `Cierre de ${monthName(month)}`}`,
-    `Gastaste ${S(s.own)}.${diff ? ` Es ${Math.abs(diff)}% ${diff > 0 ? 'más' : 'menos'} que en ${monthName(addMonths(month, -1))}.` : ''}${s.lent ? `\nAdemás pusiste ${S(s.lent)} por tus amigos.` : ''}${s.income ? `\nTe entraron ${S(s.income)}: ${left >= 0 ? `te quedaron ${S(left)}` : `te faltaron ${S(-left)}`}.` : ''}`,
+    `Gastaste ${S(s.own)}.${diff ? ` Es ${Math.abs(diff)}% ${diff > 0 ? 'más' : 'menos'} que en ${monthName(addMonths(month, -1))}.` : ''}${s.both ? `\nIncluye ${S(s.both)} de tu parte con ${s.pair.partner}.` : ''}${s.lent ? `\nAdemás pusiste ${S(s.lent)} por tus amigos.` : ''}${s.income ? `\nTe entraron ${S(s.income)}: ${left >= 0 ? `te quedaron ${S(left)}` : `te faltaron ${S(-left)}`}.` : ''}`,
     cats.length ? `En qué se fue más:\n${cats.join('\n')}` : '',
-    owe.length ? `Todavía te deben:\n${owe.map((o) => `${o.name}: ${S(o.n)}`).join('\n')}` : 'Nadie te debe nada.'
+    owe.length ? `Todavía te deben:\n${owe.map((o) => `${o.name}: ${S(o.n)}`).join('\n')}` : bal ? '' : 'Nadie te debe nada.',
+    bal ? `En pareja, ${bal > 0 ? `${s.pair.partner} te debe ${S(bal)}` : `le debes ${S(-bal)} a ${s.pair.partner}`}.` : ''
   ].filter(Boolean).join('\n\n');
 }
 

@@ -54,3 +54,11 @@ test('celulares', () => {
   assert.equal(parsePhone('987 654 321'), '+51987654321'); assert.equal(parsePhone('+51 987-654-321'), '+51987654321'); assert.equal(parsePhone('51987654321'), '+51987654321');
   assert.equal(parsePhone('+1 415 555 0100'), '+14155550100'); assert.equal(parsePhone('12345'), null);
 });
+test('modo pareja', () => {
+  const q = (s) => parseEntry(s, { today, friends: [{ name: 'Jason' }], partner: 'Ana' });
+  for (const s of ['mercado 80 pareja', 'mercado 80, pareja', 'pareja mercado 80', 'mercado 80 con Ana', 'mercado 80 entre pareja', 'mercado 80, ana 40', 'mercado 80 en pareja']) { const r = q(s); assert.deepEqual([r.kind, r.concept, r.amount, r.other], ['shared', 'Mercado', 80, 40], s + ' ' + r.message); }
+  assert.equal(q('mercado 80, pareja 30').other, 30); assert.equal(q('mercado 80, pareja 30, ayer').date.getDate(), 27);
+  assert.deepEqual([q('Ana pagó 40').kind, q('Ana pagó 40').amount], ['sharedpay', 40]); assert.equal(q('pareja ya pagó').kind, 'sharedpay');
+  assert.equal(q('Ana me debe 15').other, 15); assert.equal(q('cena 80, Jason 10, pareja 20').kind, 'error'); assert.equal(q('cena 80, Jason 10').kind, 'expense');
+  assert.equal(p('mercado 80 pareja').kind, 'expense');
+});

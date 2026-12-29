@@ -212,3 +212,5 @@ button:active { opacity: .75; }
 .pass svg { width: 22px; height: 22px; } .pass [aria-pressed=true] { color: var(--brand); } .pass [aria-pressed=true] .slash { display: none; }
 .auth h1.mid { font-size: 34px; letter-spacing: -0.03em; }
 .auth .link { min-height: 36px; }
+/* Edge agrega su propio ojito; dejamos solo el nuestro */
+input::-ms-reveal, input::-ms-clear { display: none; }
