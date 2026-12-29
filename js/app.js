@@ -1,5 +1,5 @@
 import { sb, state, on, mutate, load, loadLocal, flush, newId, localDate } from './store.js';
-import { parseEntry, parseAmount, norm, money, EXPENSE_CATS, INCOME_CATS } from './parser.js';
+import { parseEntry, parseAmount, parsePhone, norm, money, EXPENSE_CATS, INCOME_CATS } from './parser.js';
 import * as M from './model.js';
 import { mountSheet, isEditing, startNewRow, undo as undoSheet, pasteRows } from './sheet.js';
 
@@ -44,10 +44,25 @@ function splitBar(own, shares, label = 'Tú') {
 }
 const colorOf = (name, i = 0) => M.friendByName(name)?.color || M.FRIEND_COLORS[(state.friends.length + i) % M.FRIEND_COLORS.length];
 
-function quickRead() {
+// amigos para tocar en vez de escribir
+function friendChips() {
+  const v = ui.draft, cut = v.lastIndexOf(','), typed = cut < 0 ? '' : norm(v.slice(cut + 1));
+  if (!state.friends.length || !/\d/.test(v)) return '';
+  const used = parseEntry(v, { friends: state.friends }).shares?.map((s) => s.name) || [];
+  const open = state.friends.filter((f) => !used.includes(f.name));
+  const half = typed && !/\d/.test(typed);
+  const list = (half ? open.filter((f) => [f.name, ...(f.aliases || [])].some((n) => norm(n).startsWith(typed))) : open).slice(0, 8);
+  return list.length ? `<div class="chips">${list.map((f) => `<button type="button" class="chip" data-a="pick" data-id="${f.id}"><i class="dot" style="background:${esc(f.color)}"></i>${esc(f.name)}</button>`).join('')}</div>` : '';
+}
+function notes(p) {
+  return p.doubts.map((d) => `<div class="doubt"><span>¿"${esc(d.name)}" es ${esc(d.like.name)}?</span><button type="button" class="btn sm" data-a="same" data-n="${esc(d.name)}" data-id="${d.like.id}">Sí, es ${esc(d.like.name)}</button><button type="button" class="btn quiet sm" data-a="other" data-n="${esc(d.name)}">Es otra persona</button></div>`).join('')
+    + (p.news.length && p.kind !== 'payment' ? `<div class="read">Se agregará a tus amigos: ${esc(p.news.join(', '))}.</div>` : '');
+}
+const quickRead = () => { const v = ui.draft.trim() && parseEntry(ui.draft, { friends: state.friends }); return readEntry() + (v ? notes(v) : '') + friendChips(); };
+function readEntry() {
   const v = ui.draft;
   if (!v.trim()) return `<div class="read">También entiende "taxi 12 ayer", "cena 60 entre Jason y Aldair" o "Jason pagó 15".</div>`;
-  const p = parseEntry(v, { friends: state.friends.map((f) => f.name) });
+  const p = parseEntry(v, { friends: state.friends });
   if (p.kind === 'error') return `<div class="read">${esc(p.message)}</div>`;
   const when = dayLabel(localDate(p.date));
   if (p.kind === 'payment') return `<div class="read">${esc(p.friend)} te pagó ${p.amount ? S(p.amount) : 'todo lo que debía'}.</div>`;
@@ -118,12 +133,13 @@ function viewAmigos() {
   }).sort((a, b) => b.owed - a.owed);
   const left = money(s.lent - s.paid);
   return `<div class="top"><h1>Amigos</h1>${monthNav()}</div>
+  <div class="sheetbar"><button class="btn" data-a="friend">Agregar amigo</button><button class="btn quiet" data-a="debt">Anotar una deuda suelta</button></div>
   ${s.lent ? `<p class="close-line">En ${monthName(ui.month, false)} pusiste ${S(money(s.lent))} por tus amigos. ${left ? `Ya te devolvieron ${S(money(s.paid))} y <b class="out">falta ${S(left)}</b>.` : '<b class="in">Ya te devolvieron todo.</b>'}</p>` : `<p class="close-line soft">En ${monthName(ui.month, false)} no pusiste nada por tus amigos.</p>`}
-  <div class="stack">${cards.map(({ f, owed, list }) => `<section class="friend"><header>${face(f, 'lg')}<div class="grow"><h2>${esc(f.name)}</h2><span class="${owed ? 'out' : 'in'}">${owed ? `Te debe ${S(owed)}` : 'Están a mano'}</span></div>
+  <div class="stack">${cards.map(({ f, owed, list }) => `<section class="friend"><header>${face(f, 'lg')}<div class="grow"><h2>${esc(f.name)}</h2>${f.aliases?.length ? `<span class="small soft">También ${esc(f.aliases.join(', '))}. </span>` : ''}<span class="${owed ? 'out' : 'in'}">${owed ? `Te debe ${S(owed)}` : 'Están a mano'}</span></div>
     <div class="tools">${owed ? `<button class="btn sm" data-a="payall" data-id="${f.id}">Me pagó todo</button><button class="btn quiet sm" data-a="partial" data-id="${f.id}">Pagó una parte</button><button class="btn quiet sm" data-a="remind" data-id="${f.id}">Recordarle</button>` : ''}<button class="btn quiet sm" data-a="friend" data-id="${f.id}">Editar</button></div></header>
     ${list.length ? `<div class="rows">${list.map((d) => { const p = M.pending(d); return `<div class="row ${p <= 0 ? 'paid' : ''}"><label class="check"><input type="checkbox" data-a="toggle" data-id="${d.id}" ${p <= 0 ? 'checked' : ''}><span class="grow"><b>${esc(d.concept || 'Deuda')}</b><span class="small soft">${dayLabel(d.debt_date)}${p > 0 && d.paid_amount ? `, ya pagó ${S(d.paid_amount)}` : ''}${p <= 0 && d.paid_at ? `, pagó ${dayLabel(localDate(new Date(d.paid_at))).toLowerCase()}` : ''}</span></span></label><span class="num">${S(p > 0 ? p : d.amount)}</span>${d.transaction_id ? '' : `<button class="icon" data-a="deldebt" data-id="${d.id}" aria-label="Borrar deuda">×</button>`}</div>`; }).join('')}</div>` : ''}</section>`).join('')}
-  ${state.friends.length ? '' : '<section class="panel"><p class="empty">Aquí aparecen solos cuando registras un gasto compartido, por ejemplo "cena 50, Jason 15, Aldair 20".</p></section>'}
-  <div><button class="btn quiet" data-a="debt">Anotar una deuda suelta</button></div></div>`;
+  ${state.friends.length ? '' : '<section class="panel"><p class="empty">Agrega a tus amigos con sus apodos. Así, escribas "Jason" o "Jeison", siempre se le anota a la misma persona.</p></section>'}
+</div>`;
 }
 
 function viewFijos() {
@@ -176,7 +192,7 @@ const shiftMonth = (m, d) => { const x = M.toDate(m + '-01'); x.setMonth(x.getMo
 function renderAuth(err = '') {
   const reg = ui.auth === 'register';
   $('#app').innerHTML = `<div class="auth"><form data-form="auth"><h1>LifeOS</h1><p class="soft">${reg ? 'Crea tu cuenta.' : 'Entra para ver tus gastos.'}</p>
-    <label class="field">Correo<input type="email" name="email" autocomplete="email" required></label>
+    ${reg ? `<label class="field">Correo<input type="email" name="email" autocomplete="email" required></label><label class="field">Celular, si también quieres entrar con él<input type="tel" name="phone" autocomplete="tel" placeholder="987 654 321"></label>` : '<label class="field">Correo o celular<input name="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>'}
     <label class="field">Contraseña<input type="password" name="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="6" required></label>
     <p class="out small" role="alert">${esc(err)}</p><button class="btn">${reg ? 'Crear cuenta' : 'Entrar'}</button>
     <button type="button" class="link" data-a="authmode">${reg ? 'Ya tengo cuenta' : 'Crear una cuenta'}</button></form></div>`;
@@ -206,14 +222,18 @@ const FORMS = {
   },
   goal(id) { const g = id ? byId('savings_goals', id) : {}; form(id ? 'Editar meta' : 'Nueva meta', 'goal', id, `${field('Qué quieres lograr', 'name', g.name || '', 'required placeholder="Viaje a Cusco"')}<div class="two">${field('Cuánto necesitas', 'target', g.target_amount || '', 'inputmode="decimal" required')}${field('Cuánto llevas', 'current', g.current_amount ?? 0, 'inputmode="decimal"')}</div>`, { del: id && 'delgoal' }); },
   habit(id) { const h = id ? byId('habits', id) : {}; form(id ? 'Editar hábito' : 'Nuevo hábito', 'habit', id, `${field('Nombre', 'name', h.name || '', 'required placeholder="Leer 20 minutos"')}${select('Categoría', 'category', [['salud', 'Salud'], ['aprendizaje', 'Aprendizaje'], ['productividad', 'Productividad'], ['bienestar', 'Bienestar']], h.category)}`, { del: id && 'delhabit' }); },
-  friend(id) { form('Editar amigo', 'friend', id, field('Nombre', 'name', byId('friends', id).name, 'required maxlength="60"'), { del: 'delfriend' }); },
+  friend(id) {
+    const f = id ? byId('friends', id) : {}, rest = state.friends.filter((x) => x.id !== f.id);
+    form(id ? 'Editar amigo' : 'Agregar amigo', 'friend', id, `${field('Nombre', 'name', f.name || '', 'required maxlength="60" placeholder="Jason"')}${field('Apodos u otras formas de escribirlo', 'aliases', (f.aliases || []).join(', '), 'placeholder="Jeison, Jay"')}${field('Celular, para recordarle por WhatsApp', 'phone', f.phone || '', 'type="tel" placeholder="987 654 321"')}${id && rest.length ? select('¿Está repetido? Únelo con', 'merge', [['', 'No está repetido'], ...rest.map((x) => [x.id, x.name])], '') : ''}`, { del: id && 'delfriend' });
+  },
   partial(id) { const f = byId('friends', id); form(`${esc(f.name)} pagó una parte`, 'partial', id, `<p class="soft">Te debe ${S(M.owedBy(f.id))}. Se descuenta de lo más antiguo.</p>${field('Cuánto te pagó', 'amount', '', 'inputmode="decimal" required')}`); },
   debt() { form('Anotar una deuda', 'debt', '', `${field('Quién te debe', 'name', '', 'required list="names"')}<datalist id="names">${state.friends.map((f) => `<option value="${esc(f.name)}">`).join('')}</datalist><div class="two">${field('Cuánto', 'amount', '', 'inputmode="decimal" required')}${field('Fecha', 'day', localDate(), 'type="date" required')}</div>${field('Por qué', 'concept', '', 'placeholder="Préstamo"')}`); }
 };
 const SUBMIT = {
   quick(f) {
-    const p = parseEntry(ui.draft, { friends: state.friends.map((x) => x.name) });
+    const p = parseEntry(ui.draft, { friends: state.friends });
     if (p.kind === 'error') { $('.read').textContent = p.message; $('.read').classList.add('bad'); return; }
+    if (p.doubts.length) { $('.doubt').classList.add('ask'); $('.doubt button').focus(); return; }
     const text = ui.draft; ui.draft = '';
     if (!change(() => M.applyEntry(p))) { ui.draft = text; return; }
     const m = localDate(p.date).slice(0, 7); if (m !== ui.month && p.kind !== 'payment') { ui.month = m; }
@@ -223,7 +243,7 @@ const SUBMIT = {
     return change(() => {
       const t = byId('transactions', id), amount = amountOf(d.amount);
       let shares = [];
-      if (d.friends?.trim()) { const p = parseEntry(`x ${amount}, ${d.friends}`, { friends: state.friends.map((f) => f.name) }); if (p.kind !== 'expense') throw new Error(p.message); shares = p.shares; }
+      if (d.friends?.trim()) { const p = parseEntry(`x ${amount}, ${d.friends}`, { friends: state.friends }); if (p.kind !== 'expense') throw new Error(p.message); shares = p.shares; }
       t.name = d.name.trim(); t.amount = t.type === 'income' ? amount : -amount; t.category = d.category;
       if (d.day !== M.txDay(t)) t.created_at = M.toDate(d.day).toISOString();
       if (t.type !== 'income') M.setShares(t, shares);
@@ -245,7 +265,26 @@ const SUBMIT = {
   budget(d, id) { return change(() => { const c = id || d.category, n = amountOf(d.limit), b = state.budgets.find((x) => x.category === c); if (b) b.budget_limit = n; else state.budgets.push({ category: c, budget_limit: n, spent: 0, color: M.catColor(c) }); }, 'Límite guardado'); },
   goal(d, id) { return change(() => { const t = amountOf(d.target), c = parseAmount(d.current || '0'); if (Number.isNaN(c)) throw new Error('Revisa cuánto llevas.'); const g = id && byId('savings_goals', id); const v = { name: d.name.trim(), target_amount: t, current_amount: c }; if (g) Object.assign(g, v); else state.savings_goals.push({ id: newId(), color: '#0B7A5F', ...v }); }, 'Meta guardada'); },
   habit(d, id) { return change(() => { const v = { name: d.name.trim(), category: d.category }; const h = id && byId('habits', id); if (h) Object.assign(h, v); else state.habits.push({ id: newId(), streak: 0, done: false, ...v }); }, 'Hábito guardado'); },
-  friend(d, id) { return change(() => { const n = d.name.trim(), o = M.friendByName(n); if (!n) throw new Error('Escribe un nombre.'); if (o && o.id !== +id) throw new Error(`Ya tienes a alguien llamado ${o.name}.`); byId('friends', id).name = n; }, 'Nombre guardado'); },
+  friend(d, id) {
+    return change(() => {
+      const f = id && byId('friends', id), n = d.name.trim();
+      if (d.merge) { const to = byId('friends', d.merge); M.mergeFriends(f, to); return; }
+      if (!n) throw new Error('Escribe un nombre.');
+      if (/[\d,]/.test(n + d.aliases.replace(/,/g, ''))) throw new Error('Los nombres van sin números ni comas.');
+      const aliases = [...new Set(d.aliases.split(',').map((a) => a.trim()).filter((a) => a && norm(a) !== norm(n)))];
+      for (const x of [n, ...aliases]) { const o = M.friendByName(x); if (o && o !== f) throw new Error(`"${x}" ya es ${o.name}.`); }
+      const phone = d.phone.trim() ? parsePhone(d.phone) : null;
+      if (d.phone.trim() && !phone) throw new Error('Revisa el celular: 9 dígitos, o con + y código si es de otro país.');
+      if (f) Object.assign(f, { name: n, aliases, phone }); else M.addFriend(n, aliases, phone);
+    }, d.merge ? 'Amigos unidos' : 'Amigo guardado');
+  },
+  async phone(d) {
+    const phone = parsePhone(d.phone);
+    if (!phone) return toast('Revisa el celular: 9 dígitos, o con + y código si es de otro país.', 'error');
+    const { error } = await sb.from('user_phones').upsert({ user_id: state.user.id, phone });
+    toast(error ? (error.code === '23505' ? 'Ese celular ya está en otra cuenta.' : 'No se pudo guardar el celular.') : 'Listo, ya puedes entrar con tu celular', error && 'error');
+    if (!error) settings();
+  },
   partial(d, id) { return change(() => { const n = amountOf(d.amount), f = byId('friends', id); if (n > M.owedBy(f.id)) throw new Error(`${f.name} solo te debe ${S(M.owedBy(f.id))}.`); M.payFriend(f.id, n); }, 'Pago guardado'); },
   debt(d) { return change(() => { if (!d.name.trim()) throw new Error('Escribe quién te debe.'); state.debts.push({ id: newId(), friend_id: M.ensureFriend(d.name).id, transaction_id: null, concept: d.concept.trim() || 'Préstamo', amount: amountOf(d.amount), paid_amount: 0, paid_at: null, debt_date: d.day }); }, 'Deuda guardada'); }
 };
@@ -271,6 +310,7 @@ const ACT = {
   remind: async (el) => {
     const f = byId('friends', el.dataset.id), ds = state.debts.filter((d) => d.friend_id === f.id && M.pending(d) > 0);
     const text = `Hola ${f.name}, te paso la cuenta: ${ds.map((d) => `${(d.concept || 'deuda').toLowerCase()} del ${M.toDate(d.debt_date).toLocaleDateString('es-PE', { day: 'numeric', month: 'long' })} ${S(M.pending(d))}`).join(', ')}. ${ds.length > 1 ? `Total ${S(M.owedBy(f.id))}. ` : ''}¡Gracias!`;
+    if (f.phone) return void window.open(`https://wa.me/${f.phone.slice(1)}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
     try { if (navigator.share) await navigator.share({ text }); else { await navigator.clipboard.writeText(text); toast('Mensaje copiado, pégalo en tu chat'); } } catch (e) { if (e.name !== 'AbortError') toast('No se pudo copiar el mensaje', 'error'); }
   },
   habitdone: (el) => { const h = byId('habits', el.dataset.id), day = localDate(), yes = !doneOn(h, day); change(() => {
@@ -280,6 +320,14 @@ const ACT = {
     if (!state.user_progress[0]) state.user_progress.push({ total_xp: 0 });
     state.user_progress[0].total_xp = Math.max(0, (state.user_progress[0].total_xp || 0) + (yes ? 10 : -10));
   }, yes ? `${h.name}, hecho` : 'Desmarcado'); },
+  pick: (el) => {
+    const f = byId('friends', el.dataset.id), v = ui.draft, cut = v.lastIndexOf(','), tail = v.slice(cut + 1);
+    ui.draft = (cut >= 0 && !/\d/.test(tail) ? v.slice(0, cut) : v.replace(/[\s,]+$/, '')) + `, ${f.name} `;
+    refreshQuick();
+  },
+  same: (el) => { const f = byId('friends', el.dataset.id); change(() => { f.aliases = [...(f.aliases || []), el.dataset.n]; }, `Anotado: ${el.dataset.n} es ${f.name}`); refreshQuick(); },
+  other: (el) => { change(() => M.addFriend(el.dataset.n), `${el.dataset.n} agregado a tus amigos`); refreshQuick(); },
+  phoneoff: async () => { const { error } = await sb.from('user_phones').delete().eq('user_id', state.user.id); toast(error ? 'No se pudo quitar' : 'Celular quitado', error && 'error'); settings(); },
   import: () => $('#csv').click(),
   export: () => {
     const q = (s) => { s = String(s); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
@@ -300,8 +348,12 @@ const ACT = {
   },
   tgoff: async () => { const { error } = await sb.from('telegram_links').delete().eq('user_id', state.user.id); toast(error ? 'No se pudo desconectar' : 'Telegram desconectado', error && 'error'); settings(); }
 };
+function refreshQuick() { const i = $('[name=q]'); i.value = ui.draft; $('#read').innerHTML = quickRead(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
 async function settings() {
-  open(`<h2>Ajustes</h2><div class="body"><p class="soft">${esc(state.user.email)}</p><section><b>Telegram</b><div id="tg" class="small soft">Revisando…</div></section><div class="actions" style="justify-content:flex-start"><button class="btn quiet" data-a="theme">${document.documentElement.dataset.theme === 'dark' ? 'Usar tema claro' : 'Usar tema oscuro'}</button><button class="btn quiet" data-a="logout">Salir</button><button class="btn" data-a="close">Listo</button></div></div>`);
+  open(`<h2>Ajustes</h2><div class="body"><p class="soft">${esc(state.user.email)}</p><section><b>Entrar con tu celular</b><div id="ph" class="small soft">Revisando…</div></section><section><b>Telegram</b><div id="tg" class="small soft">Revisando…</div></section><div class="actions" style="justify-content:flex-start"><button class="btn quiet" data-a="theme">${document.documentElement.dataset.theme === 'dark' ? 'Usar tema claro' : 'Usar tema oscuro'}</button><button class="btn quiet" data-a="logout">Salir</button><button class="btn" data-a="close">Listo</button></div></div>`);
+  sb.from('user_phones').select('phone').maybeSingle().then(({ data, error }) => {
+    if ($('#ph')) $('#ph').innerHTML = error ? 'No se pudo revisar tu celular.' : data ? `<p>${esc(data.phone)}, con la misma contraseña.</p><button class="btn quiet sm" style="margin-top:8px" data-a="phoneoff">Quitar</button>` : '<form data-form="phone" class="inline"><input name="phone" type="tel" autocomplete="tel" aria-label="Tu celular" placeholder="987 654 321" required><button class="btn sm">Guardar</button></form>';
+  });
   const { data, error } = await sb.from('telegram_links').select('chat_id').maybeSingle();
   if (!$('#tg')) return;
   $('#tg').innerHTML = error ? 'No se pudo revisar la conexión.' : data ? '<p>Conectado. Escríbele "cena 50, Jason 15" y aparece aquí.</p><button class="btn quiet sm" style="margin-top:8px" data-a="tgoff">Desconectar</button>' : '<p>Registra gastos con un mensaje, sin abrir la app.</p><button class="btn sm" style="margin-top:8px" data-a="tgconnect">Conectar Telegram</button>';
@@ -334,7 +386,7 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target, k = f.dataset.form, d = Object.fromEntries(new FormData(f));
   if (k === 'auth') return doAuth(d, $('button', f));
-  const r = SUBMIT[k](d, f.dataset.id);
+  const r = await SUBMIT[k](d, f.dataset.id);
   if (r && k !== 'quick') dlg.close();
 });
 function parseCSV(text, sep) {
@@ -352,10 +404,22 @@ function parseCSV(text, sep) {
 }
 
 const AUTH_ERR = [[/invalid login/i, 'Correo o contraseña incorrectos.'], [/already registered/i, 'Ya existe una cuenta con ese correo.'], [/not confirmed/i, 'Confirma tu correo antes de entrar; revisa tu bandeja.'], [/rate limit|too many/i, 'Demasiados intentos. Espera un momento.'], [/at least/i, 'La contraseña necesita al menos 6 caracteres.'], [/fetch|network/i, 'No hay conexión con el servidor. Revisa tu internet.']];
-async function doAuth({ email, password }, btn) {
+async function doAuth({ email, password, phone: rawPhone }, btn) {
+  email = email.trim();
   btn.disabled = true;
   try {
-    const { data, error } = ui.auth === 'login' ? await sb.auth.signInWithPassword({ email, password }) : await sb.auth.signUp({ email, password });
+    if (ui.auth === 'login' && !email.includes('@')) {
+      const phone = parsePhone(email);
+      if (!phone) throw new Error('Escribe tu correo completo o tu celular de 9 dígitos.');
+      const { data, error } = await sb.functions.invoke('phone-login', { body: { phone, password } });
+      if (error) { let m = 'No hay conexión con el servidor. Revisa tu internet.'; try { m = (await error.context.json()).error || m; } catch { /* */ } throw new Error(m); }
+      const s = await sb.auth.setSession(data);
+      if (s.error) throw s.error;
+      return start(s.data.user);
+    }
+    const celular = rawPhone?.trim() ? parsePhone(rawPhone) : null;
+    if (rawPhone?.trim() && !celular) throw new Error('Revisa el celular: 9 dígitos, o con + y código si es de otro país.');
+    const { data, error } = ui.auth === 'login' ? await sb.auth.signInWithPassword({ email, password }) : await sb.auth.signUp({ email, password, options: { data: celular ? { celular } : {} } });
     if (error) throw error;
     if (!data.session) return renderAuth('Te enviamos un correo para confirmar la cuenta.');
     start(data.user);
@@ -363,6 +427,12 @@ async function doAuth({ email, password }, btn) {
 }
 function start(user) {
   state.user = user; loadLocal(); render(); load();
+  const celular = user.user_metadata?.celular; // lo escribio al crear la cuenta: se activa la primera vez que entra
+  if (celular) sb.from('user_phones').upsert({ user_id: user.id, phone: celular }).then(({ error }) => {
+    if (error && error.code !== '23505') return;
+    if (error) toast('Ese celular ya está en otra cuenta. Entra con tu correo.', 'error');
+    sb.auth.updateUser({ data: { celular: null } });
+  });
 }
 
 on('change', (what) => (what === 'status' ? renderSync() : render()));

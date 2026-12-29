@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseEntry, parseAmount } from '../js/parser.js';
+import { parseEntry, parseAmount, parsePhone } from '../js/parser.js';
 const today = new Date(2026, 11, 28, 20);
 const p = (s, friends = []) => parseEntry(s, { today, friends });
 const sh = (r) => r.shares.map((s) => `${s.name} ${s.amount}`).join('|');
@@ -29,7 +29,7 @@ test('deuda suelta', () => {
 test('pagos', () => {
   let r = p('Jason pagó 15'); assert.deepEqual([r.kind, r.friend, r.amount], ['payment', 'Jason', 15]);
   r = p('aldair ya me pagó'); assert.deepEqual([r.kind, r.friend, r.amount], ['payment', 'Aldair', null]);
-  assert.equal(p('jose pago 10', ['José']).friend, 'José');
+  assert.equal(p('jose pago 10', [{ name: 'José' }]).friend, 'José');
 });
 test('ingresos y fechas', () => {
   assert.equal(p('sueldo 2500').kind, 'income'); assert.equal(p('+ venta 80').kind, 'income'); assert.equal(p('cobré 300 freelance').category, 'Freelance');
@@ -41,4 +41,16 @@ test('errores claros', () => {
 });
 test('montos', () => {
   assert.equal(parseAmount('1,200.50'), 1200.5); assert.equal(parseAmount('1.200,50'), 1200.5); assert.equal(parseAmount('50,5'), 50.5); assert.ok(Number.isNaN(parseAmount('abc')));
+});
+test('nombres parecidos', () => {
+  const fr = [{ name: 'Jason', aliases: ['Jay'] }, { name: 'Aldair' }];
+  for (const n of ['Jasson', 'Jeison', 'jaosn', 'Jas']) { const r = p(`cena 50, ${n} 15`, fr); assert.equal(r.doubts[0]?.like.name, 'Jason', n); }
+  assert.equal(p('cena 50, Aldahir 15', fr).doubts[0].like.name, 'Aldair');
+  let r = p('cena 50, jay 15, aldair 5', fr); assert.deepEqual([r.shares[0].name, r.doubts.length, r.news.length], ['Jason', 0, 0]);
+  r = p('cena 50, Mateo 15', fr); assert.deepEqual([r.doubts.length, r.news], [0, ['Mateo']]);
+  assert.equal(p('Jeison pagó 5', fr).doubts.length, 1);
+});
+test('celulares', () => {
+  assert.equal(parsePhone('987 654 321'), '+51987654321'); assert.equal(parsePhone('+51 987-654-321'), '+51987654321'); assert.equal(parsePhone('51987654321'), '+51987654321');
+  assert.equal(parsePhone('+1 415 555 0100'), '+14155550100'); assert.equal(parsePhone('12345'), null);
 });

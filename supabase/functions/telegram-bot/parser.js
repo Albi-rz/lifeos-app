@@ -20,6 +20,36 @@ const WORD_CAT = {};
 for (const [cat, list] of Object.entries(WORDS)) for (const w of list.split(' ')) WORD_CAT[w] = cat;
 
 export const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+// distancia entre nombres: "jasson" y "jason" = 1
+function distance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
+}
+const namesOf = (f) => [f.name, ...(f.aliases || [])].map(norm);
+export const findFriend = (friends, n) => friends.find((f) => namesOf(f).includes(norm(n)));
+// el amigo registrado que mas se parece, o undefined si no hay uno cercano
+export function similarFriend(friends, n) {
+  const a = norm(n);
+  let best, min = Infinity;
+  for (const f of friends) for (const b of namesOf(f)) {
+    const long = Math.max(a.length, b.length), short = Math.min(a.length, b.length);
+    const d = short >= 3 && (a.startsWith(b) || b.startsWith(a)) ? 1 : distance(a, b);
+    if (short >= 3 && d <= (long >= 6 ? 2 : 1) && d < min) { best = f; min = d; }
+  }
+  return best;
+}
+// "987 654 321" -> "+51987654321". Devuelve null si no parece un celular
+export function parsePhone(raw) {
+  const s = String(raw || '').replace(/[\s().-]/g, '');
+  if (/^9\d{8}$/.test(s)) return '+51' + s;
+  if (/^519\d{8}$/.test(s)) return '+' + s;
+  return /^\+[1-9]\d{7,14}$/.test(s) ? s : null;
+}
 export const money = (n) => Math.round(n * 100) / 100;
 const cap = (s) => s.replace(/(^|\s)(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
 const capFirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -67,11 +97,23 @@ const cleanConcept = (s) => s
 
 /**
  * Devuelve { kind: 'expense'|'income'|'debt'|'payment'|'error', ... }
- * friends: nombres que ya existen, para respetar como los escribiste la primera vez.
+ * friends: tus amigos registrados ({ name, aliases }).
+ * Si un nombre no existe pero se parece a otro, sale en 'doubts'; si es nuevo del todo, en 'news'.
  */
-export function parseEntry(input, { friends = [], today = new Date() } = {}) {
+export function parseEntry(input, opts = {}) {
+  const p = parse(input, opts), friends = opts.friends || [];
+  const used = p.kind === 'payment' ? [p.friend] : (p.shares || []).map((s) => s.name);
+  p.doubts = []; p.news = [];
+  for (const name of used) {
+    if (findFriend(friends, name)) continue;
+    const like = similarFriend(friends, name);
+    if (like) p.doubts.push({ name, like }); else p.news.push(name);
+  }
+  return p;
+}
+function parse(input, { friends = [], today = new Date() } = {}) {
   const err = (message) => ({ kind: 'error', message });
-  const known = (n) => friends.find((f) => norm(f) === norm(n));
+  const known = (n) => findFriend(friends, n)?.name;
   const nameOf = (n) => known(n) || cap(n.toLowerCase());
   const src = String(input || '').trim();
   if (!src) return err('Escribe algo como: cena 50, Jason 15, Aldair 20');

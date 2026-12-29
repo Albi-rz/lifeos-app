@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { parseEntry, norm, money } from './parser.js';
+import { parseEntry, norm, money, findFriend } from './parser.js';
 
 const TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
 const SB_URL = Deno.env.get('SUPABASE_URL')!;
@@ -45,13 +45,14 @@ async function connect(req: Request) {
   return json({ url: `https://t.me/${me.result.username}?start=${code}` });
 }
 
+type Friend = { id: number; name: string; aliases: string[] };
 async function friendsOf(user_id: string) {
-  return must(await db.from('friends').select('id,name').eq('user_id', user_id).order('id')) as { id: number; name: string }[];
+  return must(await db.from('friends').select('id,name,aliases').eq('user_id', user_id).order('id')) as Friend[];
 }
-async function ensureFriend(user_id: string, name: string, list: { id: number; name: string }[]) {
-  let f = list.find((x) => norm(x.name) === norm(name));
+async function ensureFriend(user_id: string, name: string, list: Friend[]) {
+  let f = findFriend(list, name);
   if (!f) {
-    f = { id: newId(), name };
+    f = { id: newId(), name, aliases: [] };
     must(await db.from('friends').insert({ ...f, user_id, color: COLORS[list.length % COLORS.length] }));
     list.push(f);
   }
@@ -100,14 +101,18 @@ async function monthText(user_id: string) {
 async function register(chat: number, user_id: string, line: string) {
   const fs = await friendsOf(user_id);
   const today = limaNow();
-  const p: any = parseEntry(line, { friends: fs.map((f) => f.name), today });
+  const p: any = parseEntry(line, { friends: fs, today });
   if (p.kind === 'error') return say(chat, p.message);
+  if (p.doubts.length) { // la frase viaja en el propio mensaje, asi la respuesta sabe que registrar
+    const { name, like } = p.doubts[0];
+    return tg('sendMessage', { chat_id: chat, text: `${line}\n\n¿"${name}" es ${like.name}?`, reply_markup: { inline_keyboard: [[{ text: `Sí, es ${like.name}`, callback_data: `y:${like.id}` }], [{ text: 'Es otra persona', callback_data: 'n:' }]] } });
+  }
   const when = day(p.date), isToday = when === day(today);
   const created_at = isToday ? new Date().toISOString() : `${when}T17:00:00Z`;
   const suffix = isToday ? '' : ` (${when.split('-').reverse().slice(0, 2).join('/')})`;
 
   if (p.kind === 'payment') {
-    const f = fs.find((x) => norm(x.name) === norm(p.friend));
+    const f = findFriend(fs, p.friend);
     if (!f) return say(chat, `No tienes a nadie llamado ${p.friend}.`);
     const ds = await openDebts(user_id, f.id), owed = left(ds);
     if (!owed) return say(chat, `${f.name} no te debe nada.`);
@@ -172,6 +177,18 @@ async function handle(u: any) {
 
   if (u.callback_query) {
     const [k, ids] = String(u.callback_query.data ?? '').split(':');
+    if (k === 'y' || k === 'n') {
+      const line = String(msg.text ?? '').split('\n')[0], fs = await friendsOf(user_id);
+      const name = (parseEntry(line, { friends: fs, today: limaNow() }) as any).doubts?.[0]?.name;
+      await tg('answerCallbackQuery', { callback_query_id: u.callback_query.id });
+      if (!name || !/\?$/.test(msg.text)) return;
+      const f = fs.find((x) => x.id === Number(ids));
+      if (k === 'y' && !f) return say(chat, 'Ese amigo ya no existe. Escríbelo otra vez.');
+      if (k === 'y') must(await db.from('friends').update({ aliases: [...f!.aliases, name] }).eq('id', f!.id).eq('user_id', user_id));
+      else must(await db.from('friends').insert({ id: newId(), user_id, name, color: COLORS[fs.length % COLORS.length] }));
+      await tg('editMessageText', { chat_id: chat, message_id: msg.message_id, text: k === 'y' ? `Anotado: ${name} es ${f!.name}.` : `${name} agregado a tus amigos.` });
+      return register(chat, user_id, line);
+    }
     const list = (ids ?? '').split(',').map(Number).filter(Number.isSafeInteger);
     if (list.length && (k === 't' || k === 'd')) must(await db.from(k === 't' ? 'transactions' : 'debts').delete().eq('user_id', user_id).in('id', list));
     await tg('answerCallbackQuery', { callback_query_id: u.callback_query.id, text: 'Deshecho' });

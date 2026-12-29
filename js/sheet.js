@@ -123,8 +123,8 @@ function parseDay(v) {
 }
 function parseShares(v, amount) {
   if (!v.trim()) return [];
-  const p = parseEntry(`x ${amount || 1e9}, ${v}`, { friends: state.friends.map((f) => f.name) });
-  const eq = p.kind !== 'expense' && /^[^\d]+$/.test(v) ? parseEntry(`x ${amount} entre ${v}`, { friends: state.friends.map((f) => f.name) }) : p;
+  const p = parseEntry(`x ${amount || 1e9}, ${v}`, { friends: state.friends });
+  const eq = p.kind !== 'expense' && /^[^\d]+$/.test(v) ? parseEntry(`x ${amount} entre ${v}`, { friends: state.friends }) : p;
   if (eq.kind !== 'expense') throw new Error(eq.message || 'Escribe por ejemplo: Jason 15, Aldair 20');
   return eq.shares;
 }

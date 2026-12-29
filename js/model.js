@@ -1,6 +1,6 @@
 // Reglas de plata: que es gasto tuyo, que te deben, cuando toca el proximo pago
 import { state, newId, localDate } from './store.js';
-import { norm, money, guessCategory } from './parser.js';
+import { norm, money, guessCategory, findFriend, similarFriend } from './parser.js';
 
 export const CAT_COLOR = { Comida: '#E8743B', Vivienda: '#7A5AE0', Transporte: '#2C8FD6', Entretenimiento: '#D6409F', Salud: '#12A594', Educacion: '#C99A06', Ropa: '#B4637A', Servicios: '#5B7083' };
 export const catColor = (c) => CAT_COLOR[c] || '#8A93A8';
@@ -23,7 +23,7 @@ export const monthTx = (month) => state.transactions.filter((t) => inMonth(txDay
 export const debtsOf = (txId) => state.debts.filter((d) => d.transaction_id === txId);
 export const pending = (d) => money(d.amount - (d.paid_amount || 0));
 export const friendById = (id) => state.friends.find((f) => f.id === id);
-export const friendByName = (n) => state.friends.find((f) => norm(f.name) === norm(n));
+export const friendByName = (n) => findFriend(state.friends, n);
 export const lent = (t) => money(debtsOf(t.id).reduce((a, d) => a + d.amount, 0));
 export const mine = (t) => money(Math.abs(t.amount) - lent(t));
 
@@ -44,12 +44,31 @@ export function monthSummary(month) {
 }
 
 export function ensureFriend(name) {
-  let f = friendByName(name);
-  if (!f) {
-    f = { id: newId(), name: name.trim(), color: FRIEND_COLORS[state.friends.length % FRIEND_COLORS.length] };
-    state.friends.push(f);
-  }
+  const f = friendByName(name);
+  if (f) return f;
+  const like = similarFriend(state.friends, name);
+  if (like) throw new Error(`"${name.trim()}" se parece a ${like.name}. Corrígelo, o si es otra persona agrégala primero en Amigos.`);
+  return addFriend(name);
+}
+export function addFriend(name, aliases = [], phone = null) {
+  const f = { id: newId(), name: name.trim(), color: FRIEND_COLORS[state.friends.length % FRIEND_COLORS.length], aliases, phone };
+  state.friends.push(f);
   return f;
+}
+// pasa todo lo de 'from' a 'to' y guarda el nombre viejo como apodo
+export function mergeFriends(from, to) {
+  for (const d of state.debts.filter((x) => x.friend_id === from.id)) {
+    const same = d.transaction_id && state.debts.find((x) => x.friend_id === to.id && x.transaction_id === d.transaction_id);
+    if (same) {
+      same.amount = money(same.amount + d.amount); same.paid_amount = money((same.paid_amount || 0) + (d.paid_amount || 0));
+      if (pending(same) > 0) same.paid_at = null;
+      state.debts = state.debts.filter((x) => x !== d);
+    } else d.friend_id = to.id;
+  }
+  const have = new Set([norm(to.name)]);
+  to.aliases = [...(to.aliases || []), from.name, ...(from.aliases || [])].filter((a) => !have.has(norm(a)) && have.add(norm(a)));
+  to.phone ||= from.phone || null;
+  state.friends = state.friends.filter((f) => f !== from);
 }
 
 export function makeTx({ name, category, amount, type, day, recurring_id }) {
