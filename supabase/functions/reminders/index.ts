@@ -51,7 +51,9 @@ async function spent(user_id: string, month: string) {
     if (t.type === 'income') { s.income += a; continue; }
     s.own += a - l; s.lent += l; s.cats[t.category] = (s.cats[t.category] ?? 0) + a - l;
   }
-  s.pair = must(await db.rpc('couple_summary', { p_user: user_id, p_from: `${month}-01`, p_to: `${addMonths(month, 1)}-01` }));
+  const pr = await db.rpc('couple_summary', { p_user: user_id, p_from: `${month}-01`, p_to: `${addMonths(month, 1)}-01` });
+  if (pr.error) console.error('Pareja:', pr.error.message); // lo personal sigue funcionando aunque esto falle
+  s.pair = pr.error ? null : pr.data;
   for (const [c, n] of Object.entries(s.pair?.cats ?? {})) { s.both += Number(n); s.own += Number(n); s.cats[c] = (s.cats[c] ?? 0) + Number(n); s.count++; }
   return s;
 }

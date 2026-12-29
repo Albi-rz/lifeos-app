@@ -111,6 +111,7 @@ async function fetchAll(table, filter = (q) => q) {
   for (let from = 0; ; from += 1000) {
     const base = sb.from(table).select('*');
     const { data, error } = await filter(TABLES[table].shared ? base : base.eq('user_id', state.user.id)).range(from, from + 999);
+    if (error && TABLES[table].shared && ['PGRST205', '42P01'].includes(error.code)) return []; // el modo pareja aun no esta activado en la base
     if (error) throw error;
     rows.push(...data);
     if (data.length < 1000) return rows;

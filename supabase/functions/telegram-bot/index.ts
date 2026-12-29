@@ -73,7 +73,9 @@ const left = (ds: any[]) => money(ds.reduce((a, d) => a + d.amount - d.paid_amou
 
 // null si no comparte gastos con nadie
 async function pairOf(user_id: string, from = '1900-01-01', to = '1900-01-01') {
-  return must(await db.rpc('couple_summary', { p_user: user_id, p_from: from, p_to: to })) as any;
+  const r = await db.rpc('couple_summary', { p_user: user_id, p_from: from, p_to: to });
+  if (r.error) console.error('Pareja:', r.error.message); // lo personal sigue funcionando aunque esto falle
+  return (r.error ? null : r.data) as any;
 }
 const pairLine = (c: any) => c && Number(c.balance) ? (c.balance > 0 ? `En pareja, ${c.partner} te debe ${S(money(c.balance))}.` : `En pareja, le debes ${S(money(-c.balance))} a ${c.partner}.`) : '';
 
