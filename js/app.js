@@ -117,8 +117,8 @@ function inDays(s) {
 const viewHoja = () => `
   <div class="top"><h1>Hoja</h1>${monthNav()}</div>
   <div class="sheetbar"><input class="search" type="search" placeholder="Buscar en este mes" aria-label="Buscar en este mes" value="${esc(ui.query)}" data-input="search">
-    <button class="btn sm" data-a="newrow">Nueva fila</button><button class="btn quiet sm" data-a="sheetundo">Deshacer</button>
-    <span class="push tools"><button class="btn quiet sm" data-a="import">Importar CSV</button><button class="btn quiet sm" data-a="export">Descargar mes</button></span><input type="file" id="csv" accept=".csv,text/csv" hidden></div>
+    <div class="bar"><button class="btn sm" data-a="newrow">Nueva fila</button><button class="btn quiet sm" data-a="sheetundo">Deshacer</button>
+    <span class="push tools"><button class="btn quiet sm" data-a="import">Importar CSV</button><button class="btn quiet sm" data-a="export">Descargar mes</button></span></div><input type="file" id="csv" accept=".csv,text/csv" hidden></div>
   <div id="sheet"></div>
   <p class="hint">Escribe directo en cualquier celda. Enter baja, Tab avanza, y puedes copiar filas de Excel y pegarlas aquí. Una fila se guarda cuando tiene concepto y monto; mientras tanto queda en amarillo.</p>`;
 
@@ -133,7 +133,7 @@ function viewAmigos() {
   }).sort((a, b) => b.owed - a.owed);
   const left = money(s.lent - s.paid);
   return `<div class="top"><h1>Amigos</h1>${monthNav()}</div>
-  <div class="sheetbar"><button class="btn" data-a="friend">Agregar amigo</button><button class="btn quiet" data-a="debt">Anotar una deuda suelta</button></div>
+  <div class="sheetbar"><button class="btn" data-a="friend">Agregar amigo</button><button class="btn quiet" data-a="debt">Anotar deuda</button></div>
   ${s.lent ? `<p class="close-line">En ${monthName(ui.month, false)} pusiste ${S(money(s.lent))} por tus amigos. ${left ? `Ya te devolvieron ${S(money(s.paid))} y <b class="out">falta ${S(left)}</b>.` : '<b class="in">Ya te devolvieron todo.</b>'}</p>` : `<p class="close-line soft">En ${monthName(ui.month, false)} no pusiste nada por tus amigos.</p>`}
   <div class="stack">${cards.map(({ f, owed, list }) => `<section class="friend"><header>${face(f, 'lg')}<div class="grow"><h2>${esc(f.name)}</h2>${f.aliases?.length ? `<span class="small soft">También ${esc(f.aliases.join(', '))}. </span>` : ''}<span class="${owed ? 'out' : 'in'}">${owed ? `Te debe ${S(owed)}` : 'Están a mano'}</span></div>
     <div class="tools">${owed ? `<button class="btn sm" data-a="payall" data-id="${f.id}">Me pagó todo</button><button class="btn quiet sm" data-a="partial" data-id="${f.id}">Pagó una parte</button><button class="btn quiet sm" data-a="remind" data-id="${f.id}">Recordarle</button>` : ''}<button class="btn quiet sm" data-a="friend" data-id="${f.id}">Editar</button></div></header>
@@ -147,8 +147,8 @@ function viewFijos() {
   const per = (type) => money(act.filter((r) => r.type === type).reduce((a, r) => a + Math.abs(r.amount) * M.FREQ[r.frequency || 'monthly'].perMonth, 0));
   const out = per('expense'), inc = per('income');
   const list = [...state.recurring_transactions].sort((a, b) => (a.active === false) - (b.active === false) || String(a.next_date).localeCompare(String(b.next_date)));
-  return `<div class="top"><h1>Pagos fijos</h1><button class="btn" data-a="rec">Nuevo pago fijo</button></div>
-  ${list.length ? `<p class="close-line">Tus fijos te cuestan ${S(out)} al mes en promedio${inc ? ` y te entran ${S(inc)}` : ''}.</p>` : ''}
+  return `<div class="top"><h1>Pagos fijos</h1><button class="btn" data-a="rec">Agregar</button></div>
+  ${act.length ? `<p class="close-line">${out ? `Tus fijos te cuestan ${S(out)} al mes en promedio${inc ? ` y te entran ${S(inc)}` : ''}.` : `Te entran ${S(inc)} fijos al mes en promedio.`}</p>` : ''}
   <section class="panel"><div class="rows">${list.length ? list.map((r) => `<button class="row" data-a="rec" data-id="${r.id}" ${r.active === false ? 'style="opacity:.6"' : ''}><i class="dot" style="background:${M.catColor(r.category)};margin:0"></i><span class="grow"><b>${esc(r.name)}</b><span class="small soft">${capF(M.FREQ[r.frequency || 'monthly'].every)}, ${r.active === false ? 'en pausa' : `toca ${inDays(r.next_date || localDate())}`}</span></span><span class="num ${r.type === 'income' ? 'in' : ''}">${S(Math.abs(r.amount))}</span></button>`).join('') : '<p class="empty">Agrega tu alquiler, Netflix o el seguro. Cuando llegue la fecha se registran solos.</p>'}</div></section>`;
 }
 
@@ -178,7 +178,7 @@ function render() {
   if (!state.user) return renderAuth();
   if (ui.view === 'hoja' && isEditing()) return;
   const el = document.activeElement, focusQ = el?.name === 'q' || el?.dataset?.input === 'search', pos = focusQ ? el.selectionStart : 0, name = el?.name;
-  if (!$('.shell')) $('#app').innerHTML = `<div class="shell"><nav class="rail" aria-label="Secciones"><div class="brand">LifeOS</div><div class="nav"></div><div class="account"><span class="sync"></span><button class="link" data-a="settings">Ajustes</button></div></nav><main class="main"></main></div>`;
+  if (!$('.shell')) $('#app').innerHTML = `<div class="shell"><nav class="rail" aria-label="Secciones"><div class="brand"><img src="logo.svg" alt="" width="34" height="34">LifeOS</div><div class="nav"></div><div class="account"><span class="sync"></span><button class="link" data-a="settings">Ajustes</button></div></nav><main class="main"></main></div>`;
   $('.nav').innerHTML = NAV.map(([k, l]) => `<button data-a="go" data-v="${k}" ${ui.view === k ? 'aria-current="page"' : ''}><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>${l}</button>`).join('');
   renderSync();
   if (ui.view === 'hoja' && $('#sheet') && $('.month b')?.textContent === capF(monthName(ui.month))) return mountSheet($('#sheet'), ui.month, { notify: toast, query: ui.query });
@@ -191,7 +191,7 @@ const shiftMonth = (m, d) => { const x = M.toDate(m + '-01'); x.setMonth(x.getMo
 
 function renderAuth(err = '') {
   const reg = ui.auth === 'register';
-  $('#app').innerHTML = `<div class="auth"><form data-form="auth"><h1>LifeOS</h1><p class="soft">${reg ? 'Crea tu cuenta.' : 'Entra para ver tus gastos.'}</p>
+  $('#app').innerHTML = `<div class="auth"><form data-form="auth"><img src="logo.svg" alt="" width="64" height="64"><h1>LifeOS</h1><p class="soft">${reg ? 'Crea tu cuenta.' : 'Entra para ver tus gastos.'}</p>
     ${reg ? `<label class="field">Correo<input type="email" name="email" autocomplete="email" required></label><label class="field">Celular, si también quieres entrar con él<input type="tel" name="phone" autocomplete="tel" placeholder="987 654 321"></label>` : '<label class="field">Correo o celular<input name="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>'}
     <label class="field">Contraseña<input type="password" name="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="6" required></label>
     <p class="out small" role="alert">${esc(err)}</p><button class="btn">${reg ? 'Crear cuenta' : 'Entrar'}</button>
@@ -200,7 +200,20 @@ function renderAuth(err = '') {
 
 /* ---------- formularios ---------- */
 const dlg = $('#dialog');
-function open(html) { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); }
+function open(html) {
+  dlg.innerHTML = html;
+  if (dlg.open) return;
+  dlg.showModal();
+  if (matchMedia('(pointer: coarse)').matches) document.activeElement?.blur?.(); // que el teclado no tape el formulario al abrir
+  history.pushState({ v: ui.view, dlg: true }, '');
+}
+// el boton "atras" de Android y el gesto de iPhone cierran el formulario o vuelven a la seccion anterior
+dlg.addEventListener('close', () => { if (history.state?.dlg) history.back(); });
+addEventListener('popstate', (e) => {
+  if (dlg.open) { if (!e.state?.dlg) dlg.close(); return; }
+  const v = e.state?.v;
+  if (v && v !== ui.view && state.user) { ui.view = v; ui.query = ''; render(); scrollTo(0, 0); }
+});
 dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 const field = (label, name, value = '', attrs = '') => `<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const select = (label, name, opts, value) => `<label class="field">${label}<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
@@ -292,7 +305,7 @@ const SUBMIT = {
 /* ---------- acciones ---------- */
 const drop = (table, id) => { state[table] = state[table].filter((r) => r.id !== +id); };
 const ACT = {
-  go: (el) => { ui.view = el.dataset.v; ui.query = ''; render(); scrollTo(0, 0); },
+  go: (el) => { if (ui.view !== el.dataset.v) history.pushState({ v: el.dataset.v }, ''); ui.view = el.dataset.v; ui.query = ''; render(); scrollTo(0, 0); },
   month: (el) => { ui.month = shiftMonth(ui.month, +el.dataset.d); render(); },
   close: () => dlg.close(),
   authmode: () => { ui.auth = ui.auth === 'login' ? 'register' : 'login'; renderAuth(); },
@@ -337,7 +350,8 @@ const ACT = {
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })); a.download = `gastos-${ui.month}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
   settings: () => settings(),
-  theme: () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('lifeos_theme', t); } catch { /* */ } settings(); },
+  theme: () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('lifeos_theme', t); } catch { /* */ } $('meta[name=theme-color]').content = t === 'dark' ? '#0F1B30' : '#E8EEF7'; settings(); },
+  install: async () => { if (!installer) return; installer.prompt(); await installer.userChoice; installer = null; settings(); },
   logout: async () => { await flush(); dlg.close(); await sb.auth.signOut(); state.user = null; $('#app').innerHTML = ''; render(); },
   tgconnect: async (el) => {
     el.disabled = true; el.textContent = 'Conectando…';
@@ -349,8 +363,17 @@ const ACT = {
   tgoff: async () => { const { error } = await sb.from('telegram_links').delete().eq('user_id', state.user.id); toast(error ? 'No se pudo desconectar' : 'Telegram desconectado', error && 'error'); settings(); }
 };
 function refreshQuick() { const i = $('[name=q]'); i.value = ui.draft; $('#read').innerHTML = quickRead(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+let installer = null; // Android ofrece instalar la app; lo guardamos para el boton de Ajustes
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installer = e; });
+function installHelp() {
+  if (matchMedia('(display-mode: standalone)').matches || navigator.standalone) return '';
+  if (installer) return '<section><b>Instalar en este equipo</b><p class="small soft">Queda con su ícono, a pantalla completa.</p><button class="btn sm" style="margin-top:8px" data-a="install">Instalar LifeOS</button></section>';
+  if (/iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) return '<section><b>Instalar en tu iPhone o iPad</b><p class="small soft">En Safari toca Compartir y luego "Agregar a pantalla de inicio".</p></section>';
+  if (/Android/.test(navigator.userAgent)) return '<section><b>Instalar en tu Android</b><p class="small soft">En Chrome abre el menú y toca "Instalar app" o "Agregar a pantalla principal".</p></section>';
+  return '';
+}
 async function settings() {
-  open(`<h2>Ajustes</h2><div class="body"><p class="soft">${esc(state.user.email)}</p><section><b>Entrar con tu celular</b><div id="ph" class="small soft">Revisando…</div></section><section><b>Telegram</b><div id="tg" class="small soft">Revisando…</div></section><div class="actions" style="justify-content:flex-start"><button class="btn quiet" data-a="theme">${document.documentElement.dataset.theme === 'dark' ? 'Usar tema claro' : 'Usar tema oscuro'}</button><button class="btn quiet" data-a="logout">Salir</button><button class="btn" data-a="close">Listo</button></div></div>`);
+  open(`<h2>Ajustes</h2><div class="body"><p class="soft">${esc(state.user.email)}</p><section><b>Entrar con tu celular</b><div id="ph" class="small soft">Revisando…</div></section><section><b>Telegram</b><div id="tg" class="small soft">Revisando…</div></section>${installHelp()}<div class="actions" style="justify-content:flex-start"><button class="btn quiet" data-a="theme">${document.documentElement.dataset.theme === 'dark' ? 'Usar tema claro' : 'Usar tema oscuro'}</button><button class="btn quiet" data-a="logout">Salir</button><button class="btn" data-a="close">Listo</button></div></div>`);
   sb.from('user_phones').select('phone').maybeSingle().then(({ data, error }) => {
     if ($('#ph')) $('#ph').innerHTML = error ? 'No se pudo revisar tu celular.' : data ? `<p>${esc(data.phone)}, con la misma contraseña.</p><button class="btn quiet sm" style="margin-top:8px" data-a="phoneoff">Quitar</button>` : '<form data-form="phone" class="inline"><input name="phone" type="tel" autocomplete="tel" aria-label="Tu celular" placeholder="987 654 321" required><button class="btn sm">Guardar</button></form>';
   });
@@ -441,6 +464,7 @@ addEventListener('online', () => load());
 addEventListener('offline', () => { state.status = 'offline'; renderSync(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.user && !dlg.open) load(); }); // trae lo que mandaste por Telegram
 
+{ const v = new URLSearchParams(location.search).get('ver'); if (VIEWS[v]) ui.view = v; history.replaceState({ v: ui.view }, '', location.pathname); }
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (!sb) { $('#app').innerHTML = '<div class="auth"><p>No se pudo cargar LifeOS. Revisa tu internet y vuelve a abrir la página.</p></div>'; return; }
