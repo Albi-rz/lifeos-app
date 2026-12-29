@@ -206,3 +206,9 @@ button:active { opacity: .75; }
 .doubt span { flex: 1; min-width: 160px; font-weight: 600; }
 .inline { display: flex !important; gap: 8px; margin-top: 8px; }
 .inline input { flex: 1; min-width: 0; background: var(--sunk); border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; font-size: 16px; }
+
+.pass { position: relative; display: block; } .pass input { padding-right: 52px; }
+.pass button { position: absolute; inset: 0 0 0 auto; width: 48px; display: grid; place-items: center; color: var(--soft); }
+.pass svg { width: 22px; height: 22px; } .pass [aria-pressed=true] { color: var(--brand); } .pass [aria-pressed=true] .slash { display: none; }
+.auth h1.mid { font-size: 34px; letter-spacing: -0.03em; }
+.auth .link { min-height: 36px; }

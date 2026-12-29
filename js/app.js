@@ -1,4 +1,4 @@
-import { sb, state, on, mutate, load, loadLocal, flush, newId, localDate } from './store.js';
+import { sb, link, state, on, mutate, load, loadLocal, flush, newId, localDate } from './store.js';
 import { parseEntry, parseAmount, parsePhone, norm, money, EXPENSE_CATS, INCOME_CATS } from './parser.js';
 import * as M from './model.js';
 import { mountSheet, isEditing, startNewRow, undo as undoSheet, pasteRows } from './sheet.js';
@@ -189,12 +189,48 @@ function render() {
 const renderSync = () => { const e = $('.sync'); if (e) e.textContent = SYNC[state.status]; };
 const shiftMonth = (m, d) => { const x = M.toDate(m + '-01'); x.setMonth(x.getMonth() + d); return localDate(x).slice(0, 7); };
 
+const EYE = '<path d="M2 10s3-5.500 8-5.500S18 10 18 10s-3 5.500-8 5.500S2 10 2 10z"/><circle cx="10" cy="10" r="2.500"/>'.replace(/500/g, '5');
+const passField = (label, ac) => `<div class="field"><label for="pw">${label}</label><span class="pass"><input id="pw" type="password" name="password" autocomplete="${ac}" autocapitalize="none" spellcheck="false" minlength="6" required><button type="button" data-a="eye" aria-label="Ver contraseña" aria-pressed="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${EYE}<path class="slash" d="m3.5 3.5 13 13"/></svg></button></span></div>`;
+const authPage = (name, title, body) => { $('#app').innerHTML = `<div class="auth"><form data-form="${name}"><img src="logo.svg" alt="" width="64" height="64"><h1 class="mid">${title}</h1>${body}</form></div>`; };
+function renderForgot(who = '') {
+  authPage('forgot', 'Recuperar contraseña', `<p class="soft">Te enviamos un enlace para crear una nueva.</p>
+    <label class="field">Correo o celular<input name="who" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${esc(who)}"></label>
+    <p class="small" id="fmsg" role="status"></p><button class="btn" value="telegram">Enviar por Telegram</button><button class="btn quiet" value="email">Enviar por correo</button>
+    <button type="button" class="link" data-a="backlogin">Volver a entrar</button>`);
+}
+async function askLink(form, btn) {
+  const raw = form.who.value.trim(), who = raw.includes('@') ? raw : parsePhone(raw), msg = $('#fmsg'), channel = btn?.value || 'telegram';
+  const show = (t, bad) => { msg.textContent = t; msg.className = 'small ' + (bad ? 'out' : 'in'); };
+  if (!who) return show('Escribe tu correo completo o tu celular de 9 dígitos.', true);
+  form.querySelectorAll('.btn').forEach((b) => { b.disabled = true; });
+  const { error } = await sb.functions.invoke('recover', { body: { who, channel } });
+  form.querySelectorAll('.btn').forEach((b) => { b.disabled = false; });
+  if (error) { let m = 'No hay conexión con el servidor. Revisa tu internet.'; try { m = (await error.context.json()).error || m; } catch { /* */ } return show(m, true); }
+  show(channel === 'telegram' ? 'Revisa tu Telegram. Si no llega en un minuto, esa cuenta no tiene Telegram conectado: prueba por correo.' : 'Revisa tu correo y también spam. Si no llega en unos minutos, prueba por Telegram.');
+}
+const renderNewPass = () => authPage('newpass', 'Nueva contraseña', `${passField('Mínimo 6 caracteres', 'new-password')}<p class="out small" id="fmsg" role="alert"></p><button class="btn">Guardar y entrar</button>`);
+async function saveNewPass(password, btn) {
+  btn.disabled = true;
+  try {
+    if (link.token) { // se gasta recien al guardar, no al abrir el enlace
+      const { error } = await sb.auth.verifyOtp({ token_hash: link.token, type: 'recovery' });
+      if (error) { if (!error.code && !error.status) throw error; renderForgot(); $('#fmsg').textContent = 'Ese enlace ya se usó o venció. Pide otro.'; $('#fmsg').className = 'small out'; link.token = null; return; }
+      link.token = null; link.recovery = true;
+    }
+    const { data, error } = await sb.auth.updateUser({ password });
+    if (error) throw error;
+    link.recovery = false;
+    start(data.user); toast('Contraseña cambiada');
+  } catch (e) { btn.disabled = false; $('#fmsg').textContent = passErr(e); }
+}
+const passErr = (e) => /different from the old/i.test(e.message) ? 'Usa una contraseña distinta a la anterior.' : /weak|least/i.test(e.message) ? 'Esa contraseña es muy débil. Usa una más larga.' : /reauth|nonce/i.test(e.message) ? 'Por seguridad, sal y usa "Olvidé mi contraseña".' : /fetch|network/i.test(e.message) ? 'No hay conexión. Inténtalo otra vez.' : e.message;
 function renderAuth(err = '') {
   const reg = ui.auth === 'register';
   $('#app').innerHTML = `<div class="auth"><form data-form="auth"><img src="logo.svg" alt="" width="64" height="64"><h1>LifeOS</h1><p class="soft">${reg ? 'Crea tu cuenta.' : 'Entra para ver tus gastos.'}</p>
     ${reg ? `<label class="field">Correo<input type="email" name="email" autocomplete="email" required></label><label class="field">Celular, si también quieres entrar con él<input type="tel" name="phone" autocomplete="tel" placeholder="987 654 321"></label>` : '<label class="field">Correo o celular<input name="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>'}
-    <label class="field">Contraseña<input type="password" name="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="6" required></label>
+    ${passField('Contraseña', reg ? 'new-password' : 'current-password')}
     <p class="out small" role="alert">${esc(err)}</p><button class="btn">${reg ? 'Crear cuenta' : 'Entrar'}</button>
+    ${reg ? '' : '<button type="button" class="link" data-a="forgot">Olvidé mi contraseña</button>'}
     <button type="button" class="link" data-a="authmode">${reg ? 'Ya tengo cuenta' : 'Crear una cuenta'}</button></form></div>`;
 }
 
@@ -291,6 +327,11 @@ const SUBMIT = {
       if (f) Object.assign(f, { name: n, aliases, phone }); else M.addFriend(n, aliases, phone);
     }, d.merge ? 'Amigos unidos' : 'Amigo guardado');
   },
+  async pass(d) {
+    const { error } = await sb.auth.updateUser({ password: d.password });
+    toast(error ? passErr(error) : 'Contraseña cambiada', error && 'error');
+    return !error;
+  },
   async phone(d) {
     const phone = parsePhone(d.phone);
     if (!phone) return toast('Revisa el celular: 9 dígitos, o con + y código si es de otro país.', 'error');
@@ -333,6 +374,10 @@ const ACT = {
     if (!state.user_progress[0]) state.user_progress.push({ total_xp: 0 });
     state.user_progress[0].total_xp = Math.max(0, (state.user_progress[0].total_xp || 0) + (yes ? 10 : -10));
   }, yes ? `${h.name}, hecho` : 'Desmarcado'); },
+  eye: (el) => { const i = el.previousElementSibling, on = i.type === 'password'; i.type = on ? 'text' : 'password'; el.setAttribute('aria-pressed', on); el.setAttribute('aria-label', on ? 'Ocultar contraseña' : 'Ver contraseña'); i.focus(); },
+  forgot: () => renderForgot($('[name=email]')?.value.trim()),
+  backlogin: () => { ui.auth = 'login'; renderAuth(); },
+  pass: () => form('Cambiar contraseña', 'pass', '', passField('Nueva contraseña, mínimo 6 caracteres', 'new-password')),
   pick: (el) => {
     const f = byId('friends', el.dataset.id), v = ui.draft, cut = v.lastIndexOf(','), tail = v.slice(cut + 1);
     ui.draft = (cut >= 0 && !/\d/.test(tail) ? v.slice(0, cut) : v.replace(/[\s,]+$/, '')) + `, ${f.name} `;
@@ -373,7 +418,7 @@ function installHelp() {
   return '';
 }
 async function settings() {
-  open(`<h2>Ajustes</h2><div class="body"><p class="soft">${esc(state.user.email)}</p><section><b>Entrar con tu celular</b><div id="ph" class="small soft">Revisando…</div></section><section><b>Telegram</b><div id="tg" class="small soft">Revisando…</div></section>${installHelp()}<div class="actions" style="justify-content:flex-start"><button class="btn quiet" data-a="theme">${document.documentElement.dataset.theme === 'dark' ? 'Usar tema claro' : 'Usar tema oscuro'}</button><button class="btn quiet" data-a="logout">Salir</button><button class="btn" data-a="close">Listo</button></div></div>`);
+  open(`<h2>Ajustes</h2><div class="body"><p class="soft">${esc(state.user.email)}</p><section><b>Entrar con tu celular</b><div id="ph" class="small soft">Revisando…</div></section><section><b>Telegram</b><div id="tg" class="small soft">Revisando…</div></section>${installHelp()}<div class="actions" style="justify-content:flex-start"><button class="btn quiet" data-a="theme">${document.documentElement.dataset.theme === 'dark' ? 'Usar tema claro' : 'Usar tema oscuro'}</button><button class="btn quiet" data-a="pass">Cambiar contraseña</button><button class="btn quiet" data-a="logout">Salir</button><button class="btn" data-a="close">Listo</button></div></div>`);
   sb.from('user_phones').select('phone').maybeSingle().then(({ data, error }) => {
     if ($('#ph')) $('#ph').innerHTML = error ? 'No se pudo revisar tu celular.' : data ? `<p>${esc(data.phone)}, con la misma contraseña.</p><button class="btn quiet sm" style="margin-top:8px" data-a="phoneoff">Quitar</button>` : '<form data-form="phone" class="inline"><input name="phone" type="tel" autocomplete="tel" aria-label="Tu celular" placeholder="987 654 321" required><button class="btn sm">Guardar</button></form>';
   });
@@ -408,7 +453,9 @@ document.addEventListener('input', (e) => {
 document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target, k = f.dataset.form, d = Object.fromEntries(new FormData(f));
-  if (k === 'auth') return doAuth(d, $('button', f));
+  if (k === 'auth') return doAuth(d, $('.btn', f));
+  if (k === 'forgot') return askLink(f, e.submitter);
+  if (k === 'newpass') return saveNewPass(d.password, $('.btn', f));
   const r = await SUBMIT[k](d, f.dataset.id);
   if (r && k !== 'quick') dlg.close();
 });
@@ -464,10 +511,13 @@ addEventListener('online', () => load());
 addEventListener('offline', () => { state.status = 'offline'; renderSync(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.user && !dlg.open) load(); }); // trae lo que mandaste por Telegram
 
-{ const v = new URLSearchParams(location.search).get('ver'); if (VIEWS[v]) ui.view = v; history.replaceState({ v: ui.view }, '', location.pathname); }
+{ const v = new URLSearchParams(location.search).get('ver'); if (VIEWS[v]) ui.view = v; history.replaceState({ v: ui.view }, '', location.pathname + location.hash); }
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (!sb) { $('#app').innerHTML = '<div class="auth"><p>No se pudo cargar LifeOS. Revisa tu internet y vuelve a abrir la página.</p></div>'; return; }
   const { data } = await sb.auth.getSession();
+  if (location.hash) history.replaceState(history.state, '', location.pathname);
+  if (link.token || (link.recovery && data.session)) return renderNewPass();
+  if (link.failed || link.recovery) { renderForgot(); $('#fmsg').textContent = 'Ese enlace ya se usó o venció. Pide otro.'; $('#fmsg').className = 'small out'; return; }
   if (data.session) start(data.session.user); else renderAuth();
 })();

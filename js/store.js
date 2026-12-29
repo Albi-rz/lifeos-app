@@ -1,6 +1,9 @@
 // Datos: Supabase + copia local + cola de cambios pendientes (para que nada se pierda sin internet)
 const URL_ = 'https://nbnnpxqytyfkikxybljk.supabase.co';
 const KEY_ = 'sb_publishable_rxbWeCK4PIGIs5XDx1HFgA_e9x56kMk';
+// lo que traia el enlace de recuperacion, antes de que Supabase limpie la direccion
+const hash = new URLSearchParams(location.hash.slice(1));
+export const link = { token: hash.get('recuperar'), recovery: hash.get('type') === 'recovery', failed: hash.has('error_code') || hash.has('error') };
 const lib = window.supabase || null;
 export const sb = lib ? lib.createClient(URL_, KEY_) : null;
 
