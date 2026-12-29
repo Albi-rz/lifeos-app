@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseEntry, parseAmount } from '../js/parser.js';
+const today = new Date(2026, 11, 28, 20);
+const p = (s, friends = []) => parseEntry(s, { today, friends });
+const sh = (r) => r.shares.map((s) => `${s.name} ${s.amount}`).join('|');
+test('gastos con amigos', () => {
+  for (const s of ['cena 50, Jason 15, Aldair 20', 'cena 50 jason 15 aldair 20', 'pagué la cena 50, jason me debe 15 y aldair 20', '50 cena, Jason 15, Aldair 20', 'Cena S/50, Jason S/ 15, Aldair 20 soles']) {
+    const r = p(s);
+    assert.equal(r.kind, 'expense', s + ' ' + r.message); assert.equal(r.concept, 'Cena', s); assert.equal(r.amount, 50); assert.equal(r.category, 'Comida');
+    assert.equal(sh(r), 'Jason 15|Aldair 20', s);
+  }
+});
+test('sin amigos', () => {
+  assert.deepEqual([p('taxi 12.50').amount, p('taxi 12.50').category], [12.5, 'Transporte']);
+  assert.equal(p('gasté 30 en taxi').concept, 'Taxi');
+  assert.equal(p('30 soles taxi').amount, 30);
+  assert.equal(p('laptop 1,200').amount, 1200);
+});
+test('partes iguales', () => {
+  assert.equal(sh(p('cena 60 entre Jason y Aldair')), 'Jason 20|Aldair 20');
+  assert.equal(sh(p('cena 100 entre Jason y Aldair')), 'Jason 33.33|Aldair 33.33');
+});
+test('deuda suelta', () => {
+  let r = p('Jason me debe 15'); assert.equal(r.kind, 'debt'); assert.equal(sh(r), 'Jason 15');
+  r = p('jason me debe 15, aldair me debe 20'); assert.equal(sh(r), 'Jason 15|Aldair 20');
+  r = p('jason me debe 15 por el taxi'); assert.equal(r.kind, 'debt', r.message); assert.equal(sh(r), 'Jason 15');
+});
+test('pagos', () => {
+  let r = p('Jason pagó 15'); assert.deepEqual([r.kind, r.friend, r.amount], ['payment', 'Jason', 15]);
+  r = p('aldair ya me pagó'); assert.deepEqual([r.kind, r.friend, r.amount], ['payment', 'Aldair', null]);
+  assert.equal(p('jose pago 10', ['José']).friend, 'José');
+});
+test('ingresos y fechas', () => {
+  assert.equal(p('sueldo 2500').kind, 'income'); assert.equal(p('+ venta 80').kind, 'income'); assert.equal(p('cobré 300 freelance').category, 'Freelance');
+  assert.equal(p('taxi 10 ayer').date.getDate(), 27); assert.equal(p('taxi 10, 24/12').date.getDate(), 24); assert.equal(p('cena 50, jason 15, ayer').shares.length, 1);
+});
+test('errores claros', () => {
+  assert.equal(p('cena').kind, 'error'); assert.equal(p('cena 50, jason').kind, 'error'); assert.equal(p('cena 20, jason 30').kind, 'error');
+  assert.equal(p('taxi 10, pan 5').kind, 'error'); assert.equal(p('').kind, 'error');
+});
+test('montos', () => {
+  assert.equal(parseAmount('1,200.50'), 1200.5); assert.equal(parseAmount('1.200,50'), 1200.5); assert.equal(parseAmount('50,5'), 50.5); assert.ok(Number.isNaN(parseAmount('abc')));
+});

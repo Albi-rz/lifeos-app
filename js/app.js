@@ -1,0 +1,379 @@
+import { sb, state, on, mutate, load, loadLocal, flush, newId, localDate } from './store.js';
+import { parseEntry, parseAmount, norm, money, EXPENSE_CATS, INCOME_CATS } from './parser.js';
+import * as M from './model.js';
+import { mountSheet, isEditing, startNewRow, undo as undoSheet, pasteRows } from './sheet.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const S = (n) => `${n < 0 ? '−' : ''}S/ ${Math.abs(n).toLocaleString('es-PE', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`;
+const dayLabel = (s) => { const t = localDate(); if (s === t) return 'Hoy'; const y = new Date(); y.setDate(y.getDate() - 1); if (s === localDate(y)) return 'Ayer'; return M.toDate(s).toLocaleDateString('es-PE', { day: 'numeric', month: 'short', ...(s.slice(0, 4) !== t.slice(0, 4) && { year: 'numeric' }) }); };
+const monthName = (m, year = true) => { const s = M.toDate(m + '-01').toLocaleDateString('es-PE', { month: 'long' }).toLowerCase(); return year ? `${s} ${m.slice(0, 4)}` : s; };
+const capF = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const face = (f, cls = '') => `<span class="face ${cls}" style="--c:${esc(f.color)}" aria-hidden="true">${esc(f.name[0].toUpperCase())}</span>`;
+
+const ui = { view: 'mes', month: localDate().slice(0, 7), query: '', auth: 'login', draft: '' };
+const ICON = {
+  mes: '<path d="M3 17V9m5 8V4m5 13v-6m4 6V7"/>', hoja: '<path d="M3 4h14v12H3zM3 8h14M3 12h14M8 4v12"/>',
+  amigos: '<circle cx="7" cy="7" r="3"/><path d="M2 17c0-3 2-5 5-5s5 2 5 5M13 4.5a3 3 0 0 1 0 5M14.5 12.5c2 .5 3.5 2.2 3.5 4.5"/>',
+  fijos: '<path d="M4 9a6 6 0 0 1 10.5-3.500L17 8M17 3.500V8h-4.500M16 11a6 6 0 0 1-10.5 3.500L3 12M3 16.500V12h4.5"/>', habitos: '<path d="m4 10.5 4 4L16 6"/>'
+};
+const NAV = [['mes', 'Mes'], ['hoja', 'Hoja'], ['amigos', 'Amigos'], ['fijos', 'Fijos'], ['habitos', 'Hábitos']];
+
+let toastT;
+function toast(msg, kind, undo) {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button">Deshacer</button>' : ''}`;
+  if (undo) $('button', el).onclick = () => { undo(); toast('Deshecho'); };
+  el.className = 'show'; clearTimeout(toastT);
+  toastT = setTimeout(() => { el.className = ''; }, undo || kind === 'error' ? 6000 : 2600);
+}
+function change(fn, msg) {
+  const keep = structuredClone(Object.fromEntries(['friends', 'debts', 'transactions', 'recurring_transactions', 'budgets', 'savings_goals'].map((k) => [k, state[k]])));
+  try { const m = mutate(fn); if (msg !== null) toast(msg || m.result, 'ok', m.undo); return m; } catch (e) { Object.assign(state, keep); toast(e.message, 'error'); return null; }
+}
+
+/* ---------- vistas ---------- */
+function monthNav() {
+  return `<div class="month"><button class="icon" data-a="month" data-d="-1" aria-label="Mes anterior">${chev('m12 5-5 5 5 5')}</button><b>${capF(monthName(ui.month))}</b><button class="icon" data-a="month" data-d="1" aria-label="Mes siguiente">${chev('m8 5 5 5-5 5')}</button></div>`;
+}
+const chev = (d) => `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+
+function splitBar(own, shares, label = 'Tú') {
+  const parts = [...(own > 0 ? [{ name: label, amount: own, me: true }] : []), ...shares];
+  return `<div class="split">${parts.map((p) => `<span class="${p.me ? 'me' : ''}" style="flex-grow:${p.amount};${p.me ? '' : `--c:${esc(p.color)}`}" title="${esc(p.name)} ${S(p.amount)}"><em>${esc(p.name)}</em><em>${S(p.amount)}</em></span>`).join('')}</div>`;
+}
+const colorOf = (name, i = 0) => M.friendByName(name)?.color || M.FRIEND_COLORS[(state.friends.length + i) % M.FRIEND_COLORS.length];
+
+function quickRead() {
+  const v = ui.draft;
+  if (!v.trim()) return `<div class="read">También entiende "taxi 12 ayer", "cena 60 entre Jason y Aldair" o "Jason pagó 15".</div>`;
+  const p = parseEntry(v, { friends: state.friends.map((f) => f.name) });
+  if (p.kind === 'error') return `<div class="read">${esc(p.message)}</div>`;
+  const when = dayLabel(localDate(p.date));
+  if (p.kind === 'payment') return `<div class="read">${esc(p.friend)} te pagó ${p.amount ? S(p.amount) : 'todo lo que debía'}.</div>`;
+  if (p.kind === 'debt') return `<div class="read">Te deben, por ${esc(p.concept.toLowerCase())}, ${when.toLowerCase()}.</div>${splitBar(0, p.shares.map((s, i) => ({ ...s, color: colorOf(s.name, i) })))}`;
+  if (p.kind === 'income') return `<div class="read">Ingreso de ${S(p.amount)}: ${esc(p.concept)}, ${esc(M.catLabel(p.category))}, ${when.toLowerCase()}.</div>`;
+  const own = money(p.amount - p.shares.reduce((a, s) => a + s.amount, 0));
+  return `<div class="read">${esc(p.concept)}, ${esc(M.catLabel(p.category))}, ${when.toLowerCase()}.</div>${splitBar(own, p.shares.map((s, i) => ({ ...s, color: colorOf(s.name, i) })))}`;
+}
+
+function viewMes() {
+  const s = M.monthSummary(ui.month), now = ui.month === localDate().slice(0, 7);
+  const prev = shiftMonth(ui.month, -1), p = M.monthSummary(prev);
+  const diff = p.own ? Math.round(((s.own - p.own) / p.own) * 100) : null;
+  const lentBy = {};
+  for (const t of M.monthTx(ui.month)) for (const d of M.debtsOf(t.id)) lentBy[d.friend_id] = (lentBy[d.friend_id] || 0) + d.amount;
+  const owing = state.friends.map((f) => ({ f, n: M.owedBy(f.id) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
+  const cats = [...new Set([...Object.keys(s.cats), ...state.budgets.map((b) => b.category)])].map((c) => ({ c, n: s.cats[c] || 0, b: state.budgets.find((b) => b.category === c)?.budget_limit })).sort((a, b) => b.n - a.n);
+  const max = Math.max(1, ...cats.map((c) => c.n));
+  const last = M.monthTx(ui.month).sort((a, b) => M.txDay(b).localeCompare(M.txDay(a)) || b.id - a.id).slice(0, 6);
+  const lim = new Date(); lim.setDate(lim.getDate() + 30);
+  const soon = state.recurring_transactions.filter((r) => r.active !== false && r.next_date && r.next_date <= localDate(lim)).sort((a, b) => a.next_date.localeCompare(b.next_date)).slice(0, 5);
+  return `
+  <div class="top"><h1>Tu mes</h1><div class="month">${monthNav()}<button class="icon mobile-only" data-a="settings" aria-label="Ajustes">${chev('M4 6h12M4 10h12M4 14h12')}</button></div></div>
+  <section class="quick"><form data-form="quick"><input name="q" aria-label="Registrar un movimiento" placeholder="cena 50, Jason 15, Aldair 20" autocomplete="off" autocapitalize="sentences" enterkeyhint="done" value="${esc(ui.draft)}"><button class="btn">Guardar</button></form><div id="read">${quickRead()}</div></section>
+  <div class="cols">
+    <div class="stack">
+      <section class="panel hero"><p class="soft">Gastaste ${now ? 'este mes' : 'en ' + monthName(ui.month, false)}</p><div class="fig">${S(s.own)}</div>
+        <p>${s.lent ? `Pagaste ${S(s.paid)}, pero ${S(s.lent)} eran de tus amigos.` : s.count ? 'Todo lo que pagaste fue tuyo.' : 'Escribe arriba tu primer gasto del mes.'}
+        ${diff === null || !s.own ? '' : diff === 0 ? ` Vas igual que en ${monthName(prev, false)}.` : ` ${Math.abs(diff)}% ${diff > 0 ? 'más' : 'menos'} que en ${monthName(prev, false)}.`}</p>
+        ${s.lent ? splitBar(s.own, Object.entries(lentBy).map(([id, n]) => ({ name: M.friendById(+id)?.name || '?', color: M.friendById(+id)?.color, amount: money(n) }))) : ''}
+        <p class="small soft" style="margin-top:8px">Ingresos ${S(s.income)}. Te ${s.income - s.own >= 0 ? 'quedan' : 'faltan'} ${S(Math.abs(money(s.income - s.own)))}.</p></section>
+      <section class="panel"><header><h2>En qué se fue</h2><button class="link" data-a="budget">Poner un límite</button></header>
+        ${cats.length ? cats.map(({ c, n, b }) => `<button class="cat" data-a="budget" data-c="${esc(c)}"><span class="line"><span><i class="dot" style="background:${M.catColor(c)}"></i>${esc(M.catLabel(c))}</span><span class="num ${b && n > b ? 'out' : ''}">${S(money(n))}${b ? ` <span class="soft">de ${S(b)}</span>` : ''}</span></span><span class="meter" style="display:block;--c:${b && n > b ? 'var(--out)' : M.catColor(c)}"><i style="width:${Math.min(100, (n / (b || max)) * 100)}%"></i></span></button>`).join('') : '<p class="empty">Cuando registres gastos verás aquí el reparto por categoría.</p>'}</section>
+      <section class="panel"><header><h2>Metas de ahorro</h2><button class="link" data-a="goal">Nueva meta</button></header>
+        ${state.savings_goals.length ? state.savings_goals.map((g) => `<button class="cat" data-a="goal" data-id="${g.id}"><span class="line"><b>${esc(g.name)}</b><span class="num">${S(g.current_amount)} <span class="soft">de ${S(g.target_amount)}</span></span></span><span class="meter" style="display:block;--c:var(--in)"><i style="width:${Math.min(100, (g.current_amount / g.target_amount) * 100)}%"></i></span></button>`).join('') : '<p class="empty">Ponle nombre y monto a algo que quieras juntar.</p>'}</section>
+    </div>
+    <div class="stack">
+      <section class="panel"><header><h2>Te deben</h2><span class="fig in">${S(money(owing.reduce((a, x) => a + x.n, 0)))}</span></header>
+        <div class="rows">${owing.length ? owing.map(({ f, n }) => `<button class="row" data-a="go" data-v="amigos">${face(f)}<span class="grow"><b>${esc(f.name)}</b></span><span class="num">${S(n)}</span></button>`).join('') : '<p class="empty">Nadie te debe nada.</p>'}</div></section>
+      <section class="panel"><header><h2>Próximos pagos</h2><button class="link" data-a="go" data-v="fijos">Ver todos</button></header>
+        <div class="rows">${soon.length ? soon.map((r) => `<button class="row" data-a="rec" data-id="${r.id}"><span class="grow"><b>${esc(r.name)}</b><span class="small soft">${capF(inDays(r.next_date))}</span></span><span class="num ${r.type === 'income' ? 'in' : ''}">${S(Math.abs(r.amount))}</span></button>`).join('') : '<p class="empty">Nada en los próximos 30 días.</p>'}</div></section>
+      <section class="panel"><header><h2>Lo último</h2><button class="link" data-a="go" data-v="hoja">Abrir la hoja</button></header>
+        <div class="rows">${last.length ? last.map((t) => `<button class="row" data-a="tx" data-id="${t.id}"><i class="dot" style="background:${M.catColor(t.category)};margin:0"></i><span class="grow"><b>${esc(t.name)}</b><span class="small soft">${dayLabel(M.txDay(t))}${M.lent(t) ? `, tu parte ${S(M.mine(t))}` : ''}</span></span><span class="num ${t.type === 'income' ? 'in' : ''}">${S(Math.abs(t.amount))}</span></button>`).join('') : '<p class="empty">Sin movimientos en este mes.</p>'}</div></section>
+    </div>
+  </div>`;
+}
+function inDays(s) {
+  const n = Math.round((M.toDate(s) - M.toDate(localDate())) / 864e5);
+  return n < 0 ? 'atrasado' : n === 0 ? 'hoy' : n === 1 ? 'mañana' : n < 7 ? `en ${n} días` : M.toDate(s).toLocaleDateString('es-PE', { day: 'numeric', month: 'long', ...(s.slice(0, 4) !== localDate().slice(0, 4) && { year: 'numeric' }) });
+}
+
+const viewHoja = () => `
+  <div class="top"><h1>Hoja</h1>${monthNav()}</div>
+  <div class="sheetbar"><input class="search" type="search" placeholder="Buscar en este mes" aria-label="Buscar en este mes" value="${esc(ui.query)}" data-input="search">
+    <button class="btn sm" data-a="newrow">Nueva fila</button><button class="btn quiet sm" data-a="sheetundo">Deshacer</button>
+    <span class="push tools"><button class="btn quiet sm" data-a="import">Importar CSV</button><button class="btn quiet sm" data-a="export">Descargar mes</button></span><input type="file" id="csv" accept=".csv,text/csv" hidden></div>
+  <div id="sheet"></div>
+  <p class="hint">Escribe directo en cualquier celda. Enter baja, Tab avanza, y puedes copiar filas de Excel y pegarlas aquí. Una fila se guarda cuando tiene concepto y monto; mientras tanto queda en amarillo.</p>`;
+
+function viewAmigos() {
+  const s = { lent: 0, paid: 0 };
+  const cards = state.friends.map((f) => {
+    const all = state.debts.filter((d) => d.friend_id === f.id);
+    const here = all.filter((d) => M.inMonth(d.debt_date, ui.month));
+    for (const d of here) { s.lent += d.amount; s.paid += d.paid_amount || 0; }
+    const old = all.filter((d) => d.debt_date < ui.month && M.pending(d) > 0);
+    return { f, owed: M.owedBy(f.id), list: [...old, ...here].sort((a, b) => a.debt_date.localeCompare(b.debt_date) || a.id - b.id) };
+  }).sort((a, b) => b.owed - a.owed);
+  const left = money(s.lent - s.paid);
+  return `<div class="top"><h1>Amigos</h1>${monthNav()}</div>
+  ${s.lent ? `<p class="close-line">En ${monthName(ui.month, false)} pusiste ${S(money(s.lent))} por tus amigos. ${left ? `Ya te devolvieron ${S(money(s.paid))} y <b class="out">falta ${S(left)}</b>.` : '<b class="in">Ya te devolvieron todo.</b>'}</p>` : `<p class="close-line soft">En ${monthName(ui.month, false)} no pusiste nada por tus amigos.</p>`}
+  <div class="stack">${cards.map(({ f, owed, list }) => `<section class="friend"><header>${face(f, 'lg')}<div class="grow"><h2>${esc(f.name)}</h2><span class="${owed ? 'out' : 'in'}">${owed ? `Te debe ${S(owed)}` : 'Están a mano'}</span></div>
+    <div class="tools">${owed ? `<button class="btn sm" data-a="payall" data-id="${f.id}">Me pagó todo</button><button class="btn quiet sm" data-a="partial" data-id="${f.id}">Pagó una parte</button><button class="btn quiet sm" data-a="remind" data-id="${f.id}">Recordarle</button>` : ''}<button class="btn quiet sm" data-a="friend" data-id="${f.id}">Editar</button></div></header>
+    ${list.length ? `<div class="rows">${list.map((d) => { const p = M.pending(d); return `<div class="row ${p <= 0 ? 'paid' : ''}"><label class="check"><input type="checkbox" data-a="toggle" data-id="${d.id}" ${p <= 0 ? 'checked' : ''}><span class="grow"><b>${esc(d.concept || 'Deuda')}</b><span class="small soft">${dayLabel(d.debt_date)}${p > 0 && d.paid_amount ? `, ya pagó ${S(d.paid_amount)}` : ''}${p <= 0 && d.paid_at ? `, pagó ${dayLabel(localDate(new Date(d.paid_at))).toLowerCase()}` : ''}</span></span></label><span class="num">${S(p > 0 ? p : d.amount)}</span>${d.transaction_id ? '' : `<button class="icon" data-a="deldebt" data-id="${d.id}" aria-label="Borrar deuda">×</button>`}</div>`; }).join('')}</div>` : ''}</section>`).join('')}
+  ${state.friends.length ? '' : '<section class="panel"><p class="empty">Aquí aparecen solos cuando registras un gasto compartido, por ejemplo "cena 50, Jason 15, Aldair 20".</p></section>'}
+  <div><button class="btn quiet" data-a="debt">Anotar una deuda suelta</button></div></div>`;
+}
+
+function viewFijos() {
+  const act = state.recurring_transactions.filter((r) => r.active !== false);
+  const per = (type) => money(act.filter((r) => r.type === type).reduce((a, r) => a + Math.abs(r.amount) * M.FREQ[r.frequency || 'monthly'].perMonth, 0));
+  const out = per('expense'), inc = per('income');
+  const list = [...state.recurring_transactions].sort((a, b) => (a.active === false) - (b.active === false) || String(a.next_date).localeCompare(String(b.next_date)));
+  return `<div class="top"><h1>Pagos fijos</h1><button class="btn" data-a="rec">Nuevo pago fijo</button></div>
+  ${list.length ? `<p class="close-line">Tus fijos te cuestan ${S(out)} al mes en promedio${inc ? ` y te entran ${S(inc)}` : ''}.</p>` : ''}
+  <section class="panel"><div class="rows">${list.length ? list.map((r) => `<button class="row" data-a="rec" data-id="${r.id}" ${r.active === false ? 'style="opacity:.6"' : ''}><i class="dot" style="background:${M.catColor(r.category)};margin:0"></i><span class="grow"><b>${esc(r.name)}</b><span class="small soft">${capF(M.FREQ[r.frequency || 'monthly'].every)}, ${r.active === false ? 'en pausa' : `toca ${inDays(r.next_date || localDate())}`}</span></span><span class="num ${r.type === 'income' ? 'in' : ''}">${S(Math.abs(r.amount))}</span></button>`).join('') : '<p class="empty">Agrega tu alquiler, Netflix o el seguro. Cuando llegue la fecha se registran solos.</p>'}</div></section>`;
+}
+
+const XP = 100;
+const TITLES = [[20, 'Leyenda'], [15, 'Experto'], [10, 'Imparable'], [6, 'Disciplinado'], [3, 'Constante'], [1, 'Principiante']];
+const doneOn = (h, day) => state.habit_logs.some((l) => l.habit_id === h.id && l.log_date === day && l.done);
+function streak(h) {
+  const d = new Date(); let n = 0;
+  if (!doneOn(h, localDate(d))) d.setDate(d.getDate() - 1);
+  while (doneOn(h, localDate(d))) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+function viewHabitos() {
+  const today = localDate(), xp = state.user_progress[0]?.total_xp || 0, lvl = Math.floor(xp / XP) + 1;
+  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - 6 + i); return localDate(d); });
+  const done = state.habits.filter((h) => doneOn(h, today)).length;
+  return `<div class="top"><h1>Hábitos</h1><button class="btn" data-a="habit">Nuevo hábito</button></div>
+  <div class="cols"><section class="panel"><header><h2>Hoy</h2><span class="soft">${done} de ${state.habits.length}</span></header>
+  ${state.habits.length ? state.habits.map((h) => { const n = streak(h); return `<div class="habit"><label class="check"><input type="checkbox" data-a="habitdone" data-id="${h.id}" ${doneOn(h, today) ? 'checked' : ''}><span class="grow"><b>${esc(h.name)}</b><br><span class="small soft">${n ? `${n} ${n === 1 ? 'día seguido' : 'días seguidos'}` : 'Empieza hoy'}</span></span></label><span class="week" aria-label="Últimos 7 días">${days.map((d) => `<i class="${doneOn(h, d) ? 'yes' : ''}"></i>`).join('')}</span><button class="icon" data-a="habit" data-id="${h.id}" aria-label="Editar ${esc(h.name)}">${chev('M4 16h3l8-8-3-3-8 8z')}</button></div>`; }).join('') : '<p class="empty">Agrega algo pequeño que quieras repetir todos los días.</p>'}</section>
+  <section class="panel hero"><p class="soft">${TITLES.find(([m]) => lvl >= m)[1]}</p><div class="fig">Nivel ${lvl}</div><p class="soft">Te faltan ${XP - (xp % XP)} puntos para el siguiente. Cada hábito cumplido suma 10.</p><div class="meter" style="--c:var(--brand)"><i style="width:${xp % XP}%"></i></div></section></div>`;
+}
+
+const VIEWS = { mes: viewMes, hoja: viewHoja, amigos: viewAmigos, fijos: viewFijos, habitos: viewHabitos };
+const SYNC = { ok: 'Todo guardado', saving: 'Guardando…', offline: 'Sin conexión, se guardará luego' };
+
+function render() {
+  if (!state.user) return renderAuth();
+  if (ui.view === 'hoja' && isEditing()) return;
+  const el = document.activeElement, focusQ = el?.name === 'q' || el?.dataset?.input === 'search', pos = focusQ ? el.selectionStart : 0, name = el?.name;
+  if (!$('.shell')) $('#app').innerHTML = `<div class="shell"><nav class="rail" aria-label="Secciones"><div class="brand">LifeOS</div><div class="nav"></div><div class="account"><span class="sync"></span><button class="link" data-a="settings">Ajustes</button></div></nav><main class="main"></main></div>`;
+  $('.nav').innerHTML = NAV.map(([k, l]) => `<button data-a="go" data-v="${k}" ${ui.view === k ? 'aria-current="page"' : ''}><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>${l}</button>`).join('');
+  renderSync();
+  if (ui.view === 'hoja' && $('#sheet') && $('.month b')?.textContent === capF(monthName(ui.month))) return mountSheet($('#sheet'), ui.month, { notify: toast, query: ui.query });
+  $('.main').innerHTML = VIEWS[ui.view]();
+  if (ui.view === 'hoja') mountSheet($('#sheet'), ui.month, { notify: toast, query: ui.query });
+  if (focusQ) { const i = $(name === 'q' ? '[name=q]' : '[data-input=search]'); i?.focus(); i?.setSelectionRange?.(pos, pos); }
+}
+const renderSync = () => { const e = $('.sync'); if (e) e.textContent = SYNC[state.status]; };
+const shiftMonth = (m, d) => { const x = M.toDate(m + '-01'); x.setMonth(x.getMonth() + d); return localDate(x).slice(0, 7); };
+
+function renderAuth(err = '') {
+  const reg = ui.auth === 'register';
+  $('#app').innerHTML = `<div class="auth"><form data-form="auth"><h1>LifeOS</h1><p class="soft">${reg ? 'Crea tu cuenta.' : 'Entra para ver tus gastos.'}</p>
+    <label class="field">Correo<input type="email" name="email" autocomplete="email" required></label>
+    <label class="field">Contraseña<input type="password" name="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="6" required></label>
+    <p class="out small" role="alert">${esc(err)}</p><button class="btn">${reg ? 'Crear cuenta' : 'Entrar'}</button>
+    <button type="button" class="link" data-a="authmode">${reg ? 'Ya tengo cuenta' : 'Crear una cuenta'}</button></form></div>`;
+}
+
+/* ---------- formularios ---------- */
+const dlg = $('#dialog');
+function open(html) { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); }
+dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+const field = (label, name, value = '', attrs = '') => `<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
+const select = (label, name, opts, value) => `<label class="field">${label}<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
+const catOpts = (type, cur) => [...new Set([...(type === 'income' ? INCOME_CATS : EXPENSE_CATS), ...(cur ? [cur] : [])])].map((c) => [c, M.catLabel(c)]);
+const form = (title, name, id, body, { del, save = 'Guardar' } = {}) => open(`<h2>${title}</h2><form data-form="${name}" data-id="${id ?? ''}">${body}<div class="actions">${del ? `<button type="button" class="btn danger" data-a="${del}" data-id="${id}">Borrar</button>` : ''}<button type="button" class="btn quiet" data-a="close">Cancelar</button><button class="btn">${save}</button></div></form>`);
+const TYPE = [['expense', 'Gasto'], ['income', 'Ingreso']];
+const byId = (t, id) => state[t].find((r) => r.id === +id);
+const amountOf = (v) => { const n = parseAmount(v); if (!(n > 0)) throw new Error('Escribe un monto mayor a cero.'); return n; };
+
+const FORMS = {
+  tx(id) { const t = byId('transactions', id); form('Editar movimiento', 'tx', id, `${field('Concepto', 'name', t.name, 'required')}<div class="two">${field('Monto', 'amount', Math.abs(t.amount), 'inputmode="decimal" required')}${field('Fecha', 'day', M.txDay(t), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(t.type, t.category), t.category)}${t.type === 'income' ? '' : field('Te deben', 'friends', M.sharesText(t), 'placeholder="Jason 15, Aldair 20"')}`, { del: 'deltx' }); },
+  rec(id) {
+    const r = id ? byId('recurring_transactions', id) : { type: 'expense', frequency: 'monthly', next_date: localDate(), category: 'Servicios' };
+    form(id ? 'Editar pago fijo' : 'Nuevo pago fijo', 'rec', id, `${field('Nombre', 'name', r.name || '', 'required placeholder="Alquiler"')}<div class="two">${field('Monto', 'amount', r.amount ? Math.abs(r.amount) : '', 'inputmode="decimal" required')}${select('Tipo', 'type', TYPE, r.type)}</div><div class="two">${select('Se repite', 'frequency', Object.entries(M.FREQ).map(([k, f]) => [k, f.label]), r.frequency)}${field('Próximo pago', 'next', r.next_date || localDate(), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(r.type, r.category), r.category)}${id ? `<label class="check"><input type="checkbox" name="active" ${r.active === false ? '' : 'checked'}><span>Registrarlo solo cuando llegue la fecha</span></label>` : ''}`, { del: id && 'delrec' });
+  },
+  budget(_, el) {
+    const c = el.dataset.c, b = state.budgets.find((x) => x.category === c);
+    form('Límite por mes', 'budget', c || '', `${c ? `<p>${esc(M.catLabel(c))}</p>` : select('Categoría', 'category', catOpts('expense'), 'Comida')}${field('Máximo al mes', 'limit', b?.budget_limit || '', 'inputmode="decimal" required')}`, { del: b && 'delbudget' });
+  },
+  goal(id) { const g = id ? byId('savings_goals', id) : {}; form(id ? 'Editar meta' : 'Nueva meta', 'goal', id, `${field('Qué quieres lograr', 'name', g.name || '', 'required placeholder="Viaje a Cusco"')}<div class="two">${field('Cuánto necesitas', 'target', g.target_amount || '', 'inputmode="decimal" required')}${field('Cuánto llevas', 'current', g.current_amount ?? 0, 'inputmode="decimal"')}</div>`, { del: id && 'delgoal' }); },
+  habit(id) { const h = id ? byId('habits', id) : {}; form(id ? 'Editar hábito' : 'Nuevo hábito', 'habit', id, `${field('Nombre', 'name', h.name || '', 'required placeholder="Leer 20 minutos"')}${select('Categoría', 'category', [['salud', 'Salud'], ['aprendizaje', 'Aprendizaje'], ['productividad', 'Productividad'], ['bienestar', 'Bienestar']], h.category)}`, { del: id && 'delhabit' }); },
+  friend(id) { form('Editar amigo', 'friend', id, field('Nombre', 'name', byId('friends', id).name, 'required maxlength="60"'), { del: 'delfriend' }); },
+  partial(id) { const f = byId('friends', id); form(`${esc(f.name)} pagó una parte`, 'partial', id, `<p class="soft">Te debe ${S(M.owedBy(f.id))}. Se descuenta de lo más antiguo.</p>${field('Cuánto te pagó', 'amount', '', 'inputmode="decimal" required')}`); },
+  debt() { form('Anotar una deuda', 'debt', '', `${field('Quién te debe', 'name', '', 'required list="names"')}<datalist id="names">${state.friends.map((f) => `<option value="${esc(f.name)}">`).join('')}</datalist><div class="two">${field('Cuánto', 'amount', '', 'inputmode="decimal" required')}${field('Fecha', 'day', localDate(), 'type="date" required')}</div>${field('Por qué', 'concept', '', 'placeholder="Préstamo"')}`); }
+};
+const SUBMIT = {
+  quick(f) {
+    const p = parseEntry(ui.draft, { friends: state.friends.map((x) => x.name) });
+    if (p.kind === 'error') { $('.read').textContent = p.message; $('.read').classList.add('bad'); return; }
+    const text = ui.draft; ui.draft = '';
+    if (!change(() => M.applyEntry(p))) { ui.draft = text; return; }
+    const m = localDate(p.date).slice(0, 7); if (m !== ui.month && p.kind !== 'payment') { ui.month = m; }
+    render(); $('[name=q]')?.focus();
+  },
+  tx(d, id) {
+    return change(() => {
+      const t = byId('transactions', id), amount = amountOf(d.amount);
+      let shares = [];
+      if (d.friends?.trim()) { const p = parseEntry(`x ${amount}, ${d.friends}`, { friends: state.friends.map((f) => f.name) }); if (p.kind !== 'expense') throw new Error(p.message); shares = p.shares; }
+      t.name = d.name.trim(); t.amount = t.type === 'income' ? amount : -amount; t.category = d.category;
+      if (d.day !== M.txDay(t)) t.created_at = M.toDate(d.day).toISOString();
+      if (t.type !== 'income') M.setShares(t, shares);
+      M.syncDebtInfo(t);
+    }, 'Movimiento guardado');
+  },
+  rec(d, id) {
+    const m = change(() => {
+      const amount = amountOf(d.amount);
+      let r = id && byId('recurring_transactions', id);
+      if (!r) { r = { id: newId(), active: true }; state.recurring_transactions.push(r); }
+      if (r.next_date !== d.next || r.frequency !== d.frequency) r.start_date = d.next;
+      Object.assign(r, { name: d.name.trim(), amount, type: d.type, category: d.category, frequency: d.frequency, next_date: d.next, day_of_month: +d.next.slice(8) });
+      if (id) r.active = !!d.active;
+    }, 'Pago fijo guardado');
+    if (m) load(); // si ya tocaba, se registra ahora
+    return m;
+  },
+  budget(d, id) { return change(() => { const c = id || d.category, n = amountOf(d.limit), b = state.budgets.find((x) => x.category === c); if (b) b.budget_limit = n; else state.budgets.push({ category: c, budget_limit: n, spent: 0, color: M.catColor(c) }); }, 'Límite guardado'); },
+  goal(d, id) { return change(() => { const t = amountOf(d.target), c = parseAmount(d.current || '0'); if (Number.isNaN(c)) throw new Error('Revisa cuánto llevas.'); const g = id && byId('savings_goals', id); const v = { name: d.name.trim(), target_amount: t, current_amount: c }; if (g) Object.assign(g, v); else state.savings_goals.push({ id: newId(), color: '#0B7A5F', ...v }); }, 'Meta guardada'); },
+  habit(d, id) { return change(() => { const v = { name: d.name.trim(), category: d.category }; const h = id && byId('habits', id); if (h) Object.assign(h, v); else state.habits.push({ id: newId(), streak: 0, done: false, ...v }); }, 'Hábito guardado'); },
+  friend(d, id) { return change(() => { const n = d.name.trim(), o = M.friendByName(n); if (!n) throw new Error('Escribe un nombre.'); if (o && o.id !== +id) throw new Error(`Ya tienes a alguien llamado ${o.name}.`); byId('friends', id).name = n; }, 'Nombre guardado'); },
+  partial(d, id) { return change(() => { const n = amountOf(d.amount), f = byId('friends', id); if (n > M.owedBy(f.id)) throw new Error(`${f.name} solo te debe ${S(M.owedBy(f.id))}.`); M.payFriend(f.id, n); }, 'Pago guardado'); },
+  debt(d) { return change(() => { if (!d.name.trim()) throw new Error('Escribe quién te debe.'); state.debts.push({ id: newId(), friend_id: M.ensureFriend(d.name).id, transaction_id: null, concept: d.concept.trim() || 'Préstamo', amount: amountOf(d.amount), paid_amount: 0, paid_at: null, debt_date: d.day }); }, 'Deuda guardada'); }
+};
+
+/* ---------- acciones ---------- */
+const drop = (table, id) => { state[table] = state[table].filter((r) => r.id !== +id); };
+const ACT = {
+  go: (el) => { ui.view = el.dataset.v; ui.query = ''; render(); scrollTo(0, 0); },
+  month: (el) => { ui.month = shiftMonth(ui.month, +el.dataset.d); render(); },
+  close: () => dlg.close(),
+  authmode: () => { ui.auth = ui.auth === 'login' ? 'register' : 'login'; renderAuth(); },
+  newrow: () => { ui.query = ''; $('[data-input=search]').value = ''; mountSheet($('#sheet'), ui.month, { notify: toast }); startNewRow(); },
+  sheetundo: undoSheet,
+  deltx: (el) => { dlg.close(); const t = byId('transactions', el.dataset.id); change(() => M.removeTx(t.id), `${t.name} borrado`); },
+  delrec: (el) => { dlg.close(); change(() => drop('recurring_transactions', el.dataset.id), 'Pago fijo borrado'); },
+  delgoal: (el) => { dlg.close(); change(() => drop('savings_goals', el.dataset.id), 'Meta borrada'); },
+  delhabit: (el) => { dlg.close(); change(() => { drop('habits', el.dataset.id); state.habit_logs = state.habit_logs.filter((l) => l.habit_id !== +el.dataset.id); }, 'Hábito borrado'); },
+  delbudget: (el) => { dlg.close(); change(() => { state.budgets = state.budgets.filter((b) => b.category !== el.dataset.id); }, 'Límite quitado'); },
+  delfriend: (el) => { dlg.close(); const f = byId('friends', el.dataset.id); change(() => { state.debts = state.debts.filter((d) => d.friend_id !== f.id); drop('friends', f.id); }, `${f.name} y sus deudas, borrados`); },
+  deldebt: (el) => change(() => drop('debts', el.dataset.id), 'Deuda borrada'),
+  payall: (el) => { const f = byId('friends', el.dataset.id); change(() => M.payFriend(f.id), `${f.name} quedó a mano`); },
+  toggle: (el) => change(() => { const d = byId('debts', el.dataset.id); if (M.pending(d) > 0) M.payDebt(d); else { d.paid_amount = 0; d.paid_at = null; } }, el.checked ? 'Marcado como pagado' : 'Marcado como pendiente'),
+  remind: async (el) => {
+    const f = byId('friends', el.dataset.id), ds = state.debts.filter((d) => d.friend_id === f.id && M.pending(d) > 0);
+    const text = `Hola ${f.name}, te paso la cuenta: ${ds.map((d) => `${(d.concept || 'deuda').toLowerCase()} del ${M.toDate(d.debt_date).toLocaleDateString('es-PE', { day: 'numeric', month: 'long' })} ${S(M.pending(d))}`).join(', ')}. ${ds.length > 1 ? `Total ${S(M.owedBy(f.id))}. ` : ''}¡Gracias!`;
+    try { if (navigator.share) await navigator.share({ text }); else { await navigator.clipboard.writeText(text); toast('Mensaje copiado, pégalo en tu chat'); } } catch (e) { if (e.name !== 'AbortError') toast('No se pudo copiar el mensaje', 'error'); }
+  },
+  habitdone: (el) => { const h = byId('habits', el.dataset.id), day = localDate(), yes = !doneOn(h, day); change(() => {
+    state.habit_logs = state.habit_logs.filter((l) => !(l.habit_id === h.id && l.log_date === day));
+    if (yes) state.habit_logs.push({ id: newId(), habit_id: h.id, log_date: day, done: true });
+    h.done = yes; h.streak = streak(h);
+    if (!state.user_progress[0]) state.user_progress.push({ total_xp: 0 });
+    state.user_progress[0].total_xp = Math.max(0, (state.user_progress[0].total_xp || 0) + (yes ? 10 : -10));
+  }, yes ? `${h.name}, hecho` : 'Desmarcado'); },
+  import: () => $('#csv').click(),
+  export: () => {
+    const q = (s) => { s = String(s); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+    const rows = M.monthTx(ui.month).sort((a, b) => M.txDay(a).localeCompare(M.txDay(b)));
+    if (!rows.length) return toast('Este mes no tiene movimientos', 'error');
+    const csv = ['Fecha,Concepto,Categoria,Tipo,Monto,Te deben,Tu parte', ...rows.map((t) => [M.txDay(t), q(t.name), q(t.category), t.type === 'income' ? 'Ingreso' : 'Gasto', Math.abs(t.amount), q(M.sharesText(t)), t.type === 'income' ? '' : M.mine(t)].join(','))].join('\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })); a.download = `gastos-${ui.month}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+  settings: () => settings(),
+  theme: () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('lifeos_theme', t); } catch { /* */ } settings(); },
+  logout: async () => { await flush(); dlg.close(); await sb.auth.signOut(); state.user = null; $('#app').innerHTML = ''; render(); },
+  tgconnect: async (el) => {
+    el.disabled = true; el.textContent = 'Conectando…';
+    const { data, error } = await sb.functions.invoke('telegram-bot', { body: { action: 'connect' } });
+    let msg = data?.error; if (error) { try { msg = (await error.context.json()).error; } catch { /* */ } }
+    if (!data?.url) { $('#tg').innerHTML = `<p class="out">${esc(msg || 'No se pudo conectar. Inténtalo de nuevo.')}</p>`; return; }
+    $('#tg').innerHTML = `<p>Abre el bot y toca Iniciar. El enlace sirve por 15 minutos.</p><a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="${esc(data.url)}">Abrir en Telegram</a>`;
+  },
+  tgoff: async () => { const { error } = await sb.from('telegram_links').delete().eq('user_id', state.user.id); toast(error ? 'No se pudo desconectar' : 'Telegram desconectado', error && 'error'); settings(); }
+};
+async function settings() {
+  open(`<h2>Ajustes</h2><div class="body"><p class="soft">${esc(state.user.email)}</p><section><b>Telegram</b><div id="tg" class="small soft">Revisando…</div></section><div class="actions" style="justify-content:flex-start"><button class="btn quiet" data-a="theme">${document.documentElement.dataset.theme === 'dark' ? 'Usar tema claro' : 'Usar tema oscuro'}</button><button class="btn quiet" data-a="logout">Salir</button><button class="btn" data-a="close">Listo</button></div></div>`);
+  const { data, error } = await sb.from('telegram_links').select('chat_id').maybeSingle();
+  if (!$('#tg')) return;
+  $('#tg').innerHTML = error ? 'No se pudo revisar la conexión.' : data ? '<p>Conectado. Escríbele "cena 50, Jason 15" y aparece aquí.</p><button class="btn quiet sm" style="margin-top:8px" data-a="tgoff">Desconectar</button>' : '<p>Registra gastos con un mensaje, sin abrir la app.</p><button class="btn sm" style="margin-top:8px" data-a="tgconnect">Conectar Telegram</button>';
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-a]');
+  if (!el || el.type === 'checkbox') return;
+  const a = el.dataset.a;
+  if (ACT[a]) ACT[a](el); else FORMS[a]?.(el.dataset.id || null, el);
+});
+document.addEventListener('change', async (e) => {
+  if (e.target.matches('input[type=checkbox][data-a]')) ACT[e.target.dataset.a](e.target);
+  if (e.target.id === 'csv' && e.target.files[0]) {
+    const text = (await e.target.files[0].text()).replace(/^\ufeff/, ''); e.target.value = '';
+    const sep = (text.split('\n')[0].match(/;/g) || []).length > 2 ? ';' : ',';
+    let rows = parseCSV(text, sep);
+    if (/^fecha$/i.test(rows[0]?.[0]?.trim() || '')) rows = rows.slice(1);
+    if (!rows.length) return toast('El archivo está vacío', 'error');
+    pasteRows(rows, 1e6, 0);
+    const m = rows[0][0].match(/^\d{4}-\d{2}/); if (m) { ui.month = m[0]; render(); }
+  }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.name === 'q') { ui.draft = e.target.value; $('#read').innerHTML = quickRead(); }
+  if (e.target.dataset.input === 'search') { ui.query = e.target.value; mountSheet($('#sheet'), ui.month, { notify: toast, query: ui.query }); }
+  if (e.target.name === 'type' && e.target.closest('[data-form=rec]')) { const c = e.target.form.category; c.innerHTML = catOpts(e.target.value).map(([v, l]) => `<option value="${v}">${l}</option>`).join(''); }
+});
+document.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, k = f.dataset.form, d = Object.fromEntries(new FormData(f));
+  if (k === 'auth') return doAuth(d, $('button', f));
+  const r = SUBMIT[k](d, f.dataset.id);
+  if (r && k !== 'quick') dlg.close();
+});
+function parseCSV(text, sep) {
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === sep) { row.push(cur); cur = ''; }
+    else if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+    else if (c !== '\r') cur += c;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter((r) => r.some((x) => x.trim()));
+}
+
+const AUTH_ERR = [[/invalid login/i, 'Correo o contraseña incorrectos.'], [/already registered/i, 'Ya existe una cuenta con ese correo.'], [/not confirmed/i, 'Confirma tu correo antes de entrar; revisa tu bandeja.'], [/rate limit|too many/i, 'Demasiados intentos. Espera un momento.'], [/at least/i, 'La contraseña necesita al menos 6 caracteres.'], [/fetch|network/i, 'No hay conexión con el servidor. Revisa tu internet.']];
+async function doAuth({ email, password }, btn) {
+  btn.disabled = true;
+  try {
+    const { data, error } = ui.auth === 'login' ? await sb.auth.signInWithPassword({ email, password }) : await sb.auth.signUp({ email, password });
+    if (error) throw error;
+    if (!data.session) return renderAuth('Te enviamos un correo para confirmar la cuenta.');
+    start(data.user);
+  } catch (e) { renderAuth(AUTH_ERR.find(([r]) => r.test(e.message))?.[1] || e.message); }
+}
+function start(user) {
+  state.user = user; loadLocal(); render(); load();
+}
+
+on('change', (what) => (what === 'status' ? renderSync() : render()));
+on('error', async (m) => { toast(m, 'error'); await load(); });
+addEventListener('online', () => load());
+addEventListener('offline', () => { state.status = 'offline'; renderSync(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state.user && !dlg.open) load(); }); // trae lo que mandaste por Telegram
+
+(async () => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!sb) { $('#app').innerHTML = '<div class="auth"><p>No se pudo cargar LifeOS. Revisa tu internet y vuelve a abrir la página.</p></div>'; return; }
+  const { data } = await sb.auth.getSession();
+  if (data.session) start(data.session.user); else renderAuth();
+})();

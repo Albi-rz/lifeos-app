@@ -1,25 +1,14 @@
 {
-  "name": "LifeOS - Tu Sistema de Crecimiento",
+  "name": "LifeOS",
   "short_name": "LifeOS",
-  "description": "App todo-en-uno para habitos, ejercicio, estudios y finanzas.",
+  "description": "Tus gastos, lo que te deben tus amigos y tus hábitos.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0a0a0f",
-  "theme_color": "#6366f1",
-  "orientation": "portrait",
+  "background_color": "#161C38",
+  "theme_color": "#2B3FD0",
   "icons": [
-    {
-      "src": "icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any maskable"
-    },
-    {
-      "src": "icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
-    }
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
   ]
 }
