@@ -62,3 +62,19 @@ test('modo pareja', () => {
   assert.equal(q('Ana me debe 15').other, 15); assert.equal(q('cena 80, Jason 10, pareja 20').kind, 'error'); assert.equal(q('cena 80, Jason 10').kind, 'expense');
   assert.equal(p('mercado 80 pareja').kind, 'expense');
 });
+test('lo que debo yo', () => {
+  const fr = [{ name: 'Jason' }, { name: 'Aldair' }], q = (s) => p(s, fr);
+  for (const s of ['cena 60 pagó Jason, mi parte 20', 'Jason pagó la cena 60, mi parte 20', 'cena 60, pagó jason, yo 20', 'cena 60 pago jason, mi parte 20', 'cena 60 pagó Jason entre 3', 'Jason pagó la cena, mi parte 20', 'Jason pagó cena 60 entre 3 personas', 'cena 60 pagó Jason entre Aldair y yo', 'le debo 20 a Jason por la cena', 'debo 20 a jason cena', 'le debo a Jason 20 por cena', 'Jason pagó 60 de la cena, mi parte 20']) {
+    const r = q(s); assert.deepEqual([r.kind, r.friend, r.concept, r.amount, r.category, r.loan], ['owe', 'Jason', 'Cena', 20, 'Comida', false], s + ' ' + (r.message || ''));
+  }
+  assert.equal(q('cena 60 pagó Jason a medias').amount, 30); assert.equal(q('cena 60 pagó Jason, mi parte 20, ayer').date.getDate(), 27);
+  assert.equal(q('le debo 20 a Jason').concept, 'Deuda con Jason');
+  let r = q('Jason me prestó 100'); assert.deepEqual([r.kind, r.loan, r.amount, r.concept], ['owe', true, 100, 'Préstamo']);
+  r = q('le pagué 20 a Jason'); assert.deepEqual([r.kind, r.friend, r.amount], ['mypay', 'Jason', 20]); r = q('ya le pagué a Jason'); assert.deepEqual([r.kind, r.amount], ['mypay', null]); assert.equal(q('le pagué a Jason 20').amount, 20);
+  assert.equal(q('cena 60 pagó Jason').kind, 'error'); assert.equal(q('cena 20 pagó Jason, mi parte 30').kind, 'error'); assert.equal(q('le debo a Jason').kind, 'error');
+  assert.equal(q('Jason pagó 15').kind, 'payment'); assert.equal(q('Jason ya me pagó').kind, 'payment'); assert.equal(q('pagué la cena 50, Jason 15').kind, 'expense'); assert.equal(q('Jason me debe 15').kind, 'debt'); assert.equal(q('pago luz 50').kind, 'expense');
+  assert.equal(q('cena 60 pagó Jasson, mi parte 20').doubts[0].like.name, 'Jason'); assert.deepEqual(q('cena 60 pagó Mateo, mi parte 20').news, ['Mateo']);
+  const w = (s) => parseEntry(s, { today, friends: fr, partner: 'Ana' });
+  r = w('mercado 80 pagó Ana'); assert.deepEqual([r.kind, r.amount, r.other, r.byPartner], ['shared', 80, 40, true]); assert.equal(w('mercado 80 pagó pareja, mi parte 30').other, 30);
+  assert.deepEqual([w('le debo 20 a Ana por taxi').kind, w('le debo 20 a Ana por taxi').byPartner], ['shared', true]); assert.deepEqual([w('le pagué 40 a pareja').kind, w('le pagué 40 a pareja').mine], ['sharedpay', true]);
+});

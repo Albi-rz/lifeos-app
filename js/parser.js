@@ -96,13 +96,14 @@ const cleanConcept = (s) => s
   .replace(/\s+(de|en|por|a|y|con)\s*$/i, '').replace(/\s+/g, ' ').trim();
 
 /**
- * Devuelve { kind: 'expense'|'income'|'debt'|'payment'|'error', ... }
+ * Devuelve { kind, ... }: expense, income, debt (te deben), payment (te pagaron),
+ * owe (pagó otro y le debes; loan = te prestó plata), mypay (tú le pagaste), shared, sharedpay o error.
  * friends: tus amigos registrados ({ name, aliases }).
  * Si un nombre no existe pero se parece a otro, sale en 'doubts'; si es nuevo del todo, en 'news'.
  */
 export function parseEntry(input, opts = {}) {
   const p = parse(input, opts), friends = opts.friends || [];
-  const used = p.kind === 'payment' ? [p.friend] : (p.shares || []).map((s) => s.name);
+  const used = p.friend ? [p.friend] : (p.shares || []).map((s) => s.name);
   p.doubts = []; p.news = [];
   for (const name of used) {
     if (findFriend(friends, name)) continue;
@@ -121,6 +122,9 @@ function parse(input, { friends = [], partner = null, today = new Date() } = {})
   if (!src) return err('Escribe algo como: cena 50, Jason 15, Aldair 20');
   let { text, date } = takeDate(src, today);
 
+  const mineFirst = parseOwing(text);
+  if (mineFirst) return mineFirst;
+
   // "Jason pagó 15" / "Aldair ya me pagó"
   let m = text.match(new RegExp(String.raw`^\s*(.+?)\s+(?:ya\s+)?(?:me\s+)?(?:pag[oó]|devolvi[oó]|cancel[oó])(?:\s+${NUM})?\s*(?:todo)?\s*$`, 'iu'));
   if (m) {
@@ -128,6 +132,66 @@ function parse(input, { friends = [], partner = null, today = new Date() } = {})
     if (amount === 0) return err('El monto tiene que ser mayor a cero.');
     if (isPartner(cleanName(m[1]))) return { kind: 'sharedpay', amount, date };
     return { kind: 'payment', friend: nameOf(cleanName(m[1])), amount, date };
+  }
+
+  // lo que debo yo: "cena 60 pagó Jason, mi parte 20", "le debo 20 a Jason", "Jason me prestó 100", "le pagué 20 a Jason"
+  function parseOwing(all) {
+    const amt = (v) => (v ? parseAmount(v) : null), bad = (n) => n !== null && !(n > 0);
+    const zero = () => err('El monto tiene que ser mayor a cero.');
+    const owe = (who, concept, amount, total, loan = false) => {
+      const c = capFirst(cleanConcept(concept || ''));
+      if (isPartner(who)) return { kind: 'shared', concept: c || (loan ? 'Préstamo' : 'Gasto'), amount: total || amount, other: amount, byPartner: true, category: guessCategory(c), date };
+      const friend = nameOf(who);
+      return { kind: 'owe', friend, concept: c || (loan ? 'Préstamo' : `Deuda con ${friend}`), amount, total: total || null, loan, category: guessCategory(c), date };
+    };
+    let g = all.match(new RegExp(String.raw`^\s*(?:yo\s+)?(?:ya\s+)?le\s+(?:pagu[eé]|devolv[ií]|cancel[eé])(?:\s+todo)?(?:\s+${NUM})?\s+a\s+(\D+?)(?:\s+${NUM})?\s*$`, 'iu'));
+    if (g) {
+      const amount = amt(g[1] || g[3]), who = cleanName(g[2]);
+      if (bad(amount)) return zero();
+      return isPartner(who) ? { kind: 'sharedpay', mine: true, amount, date } : { kind: 'mypay', friend: nameOf(who), amount, date };
+    }
+    g = all.match(new RegExp(String.raw`^\s*(\D+?)\s+me\s+prest[oó]\s+${NUM}\s*(?:(?:para|por)\s+(\D+))?$`, 'iu'));
+    if (g) return bad(amt(g[2])) ? zero() : owe(cleanName(g[1]), g[3], amt(g[2]), null, true);
+    g = all.match(/^\s*(?:yo\s+)?(?:le\s+)?debo\s+(.+)$/iu);
+    if (g) {
+      const n = g[1].match(new RegExp(NUM, 'i'));
+      if (!n) return err('Falta el monto. Ejemplo: le debo 20 a Jason por la cena');
+      if (bad(amt(n[1]))) return zero();
+      const rest = g[1].replace(n[0], ' ').replace(/[,;]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^a\s+/i, '');
+      let [, who, why] = rest.match(/^(.+?)(?:\s+(?:por|de|del|para)\s+(.+))?$/iu) || [];
+      if (!who || /^(por|de|del|para)$/i.test(who)) return err('Falta a quién le debes. Ejemplo: le debo 20 a Jason por la cena');
+      if (!why) { // "debo 20 a Jason cena": lo que sobra despues de un nombre conocido es el concepto
+        const w = who.split(' ');
+        for (let i = w.length - 1; i > 0; i--) { const name = w.slice(0, i).join(' '); if (known(name) || isPartner(name)) { why = w.slice(i).join(' '); who = name; break; } }
+      }
+      return owe(cleanName(who), why, amt(n[1]), null);
+    }
+    if (!/(^|\s)pag[oó](?=\s)/iu.test(all)) return null;
+    let t = all, part = null, split = 0, others = null;
+    t = t.replace(new RegExp(String.raw`[\s,]*(?:y\s+)?(?:mi\s+parte|me\s+toca|me\s+toc[oó]|yo)(?:\s+(?:es|fue|son|de))?\s*:?\s*${NUM}`, 'iu'), (_, v) => { part = amt(v); return ' '; });
+    t = t.replace(/[\s,]+(?:entre\s+(\d+)(?:\s+personas)?|a\s+medias|(?:la\s+)?mitad)\s*$/iu, (_, v) => { split = v ? +v : 2; return ''; });
+    t = t.replace(/[\s,]+entre\s+([^\d]+)$/iu, (_, v) => { others = v.split(/\s*,\s*|\s+[ye]\s+/i).map(cleanName).filter((x) => x && !/^(yo|mi|nosotros)$/i.test(x)); return ''; });
+    t = t.replace(/^[\s,]+|[\s,]+$/g, '');
+    g = t.match(/^(.+?)[\s,]+(?:lo\s+|la\s+)?pag[oó]\s+(.+)$/iu);
+    if (!g) return null;
+    const explicit = part !== null || split || others, onlyNum = new RegExp(String.raw`^${NUM}$`, 'i').test(g[2].trim());
+    if (onlyNum && !explicit) return null; // "Jason pagó 15": te esta pagando
+    const isWho = (x) => !!known(cleanName(x)) || isPartner(cleanName(x));
+    const after = /\d/.test(g[1]) || (!/\d/.test(g[2]) && !/^(el|la|los|las|un|una)\s/i.test(g[2]) && !isWho(g[1]));
+    const whoRaw = cleanName(after ? g[2] : g[1]), what = after ? g[1] : g[2];
+    if (/\d/.test(whoRaw) || !whoRaw) return null;
+    if (!explicit && !isWho(whoRaw) && !/pagó/i.test(t)) return null; // "pago" sin tilde puede ser otra cosa
+    const n = what.match(new RegExp(NUM, 'i')), total = n ? amt(n[1]) : null, concept = n ? what.replace(n[0], ' ') : what;
+    if (bad(total) || bad(part)) return zero();
+    if (others) split = 2 + others.filter((x) => norm(nameOf(x)) !== norm(nameOf(whoRaw))).length;
+    if (part === null && !split && isPartner(whoRaw)) split = 2;
+    if (part === null) {
+      if (!total) return err('Falta el monto. Ejemplo: cena 60 pagó Jason, mi parte 20');
+      if (split < 2) return err(`¿Cuánto te toca a ti? Agrega "mi parte 20" o "entre 3".`);
+      part = money(total / split);
+    }
+    if (total && part > total) return err(`Tu parte no puede ser más que el gasto de S/ ${total}.`);
+    return owe(whoRaw, concept, part, total);
   }
 
   // "cena 60 entre Jason y Aldair": partes iguales, contandote a ti

@@ -1,12 +1,12 @@
 // Hoja tipo Excel: teclado, pegar desde Excel, copiar, deshacer
 import { state, mutate, localDate } from './store.js';
 import { EXPENSE_CATS, INCOME_CATS, parseAmount, parseEntry, guessCategory, norm, money } from './parser.js';
-import { monthTx, txDay, mine, sharesText, debtsOf, pending, makeTx, setShares, syncDebtInfo, removeTx, toDate, catLabel, catColor } from './model.js';
+import { monthTx, txDay, mine, sharesText, debtsOf, oweOf, payerIn, setPayer, ensureFriend, pending, makeTx, setShares, syncDebtInfo, removeTx, toDate, catLabel, catColor } from './model.js';
 
 const COLS = [
   { f: 'date', label: 'Fecha', w: 104 }, { f: 'name', label: 'Concepto', w: 200 }, { f: 'category', label: 'Categoría', w: 150 },
   { f: 'type', label: 'Tipo', w: 88 }, { f: 'amount', label: 'Monto', w: 104, num: true },
-  { f: 'friends', label: 'Te deben', w: 186 }, { f: 'mine', label: 'Tu parte', w: 92, num: true, ro: true }
+  { f: 'friends', label: 'Amigos', w: 186 }, { f: 'mine', label: 'Tu parte', w: 92, num: true, ro: true }
 ];
 const LAST = COLS.length - 2;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -78,7 +78,8 @@ function draw() {
           const on = i === cur.r && j === cur.c, inBox = i >= box.r1 && i <= box.r2 && j >= box.c1 && j <= box.c2;
           let body = esc(text(r, c.f));
           if (c.f === 'category' && body) body = `<i class="dot" style="background:${catColor(r.category)}"></i>${body}`;
-          if (c.f === 'friends' && r.tx) body = debtsOf(r.tx.id).map((d) => { const n = state.friends.find((x) => x.id === d.friend_id)?.name; return `<span class="${pending(d) <= 0 ? 'settled' : ''}">${esc(n)} ${d.amount}</span>`; }).join(', ');
+          if (c.f === 'friends' && r.tx && oweOf(r.tx.id)) body = `<span class="${pending(oweOf(r.tx.id)) <= 0 ? 'settled' : 'owe'}">${body}</span>`;
+          else if (c.f === 'friends' && r.tx) body = debtsOf(r.tx.id).map((d) => { const n = state.friends.find((x) => x.id === d.friend_id)?.name; return `<span class="${pending(d) <= 0 ? 'settled' : ''}">${esc(n)} ${d.amount}</span>`; }).join(', ');
           return `<td data-c="${j}" role="gridcell" class="${[c.num && 'num', on && 'on', inBox && (box.r1 !== box.r2 || box.c1 !== box.c2) && 'sel', c.ro && 'ro', c.f === 'amount' && r.type === 'income' && 'inc'].filter(Boolean).join(' ')}">${body}</td>`;
         }).join('')}<td class="rowdel">${r.empty ? '' : `<button type="button" data-del="${k}" aria-label="Borrar fila ${i + 1}">×</button>`}</td></tr>`;
       }).join('')}</tbody>
@@ -145,10 +146,12 @@ function setCell(k, f, raw) {
     const d = drafts[nk];
     d[f] = v;
     if (d.name && d.amount > 0) {
-      const shares = parseShares(d.friends, d.amount);
+      const who = payerIn(d.friends), shares = who ? [] : parseShares(d.friends, d.amount);
+      if (who && d.type === 'income') throw new Error('Un ingreso no se divide entre amigos.');
       if (shares.length && d.type === 'income') throw new Error('Un ingreso no se divide entre amigos.');
       t = makeTx({ name: d.name, category: d.category || guessCategory(d.name, d.type), amount: d.amount, type: d.type, day: d.date });
       if (shares.length) setShares(t, shares);
+      if (who) setPayer(t, ensureFriend(who));
       order[order.indexOf(nk)] = 't' + t.id; delete drafts[nk];
       return 't' + t.id;
     }
@@ -157,13 +160,14 @@ function setCell(k, f, raw) {
   if (f === 'name') { if (!raw) throw new Error('El concepto no puede quedar vacío. Para borrar la fila usa la ×.'); t.name = raw; syncDebtInfo(t); }
   if (f === 'amount') {
     if (!v) throw new Error('El monto tiene que ser mayor a cero.');
-    if (money(Math.abs(t.amount) - mine(t)) > v) throw new Error('Tus amigos deben más que ese monto. Cambia primero "Te deben".');
+    if (money(Math.abs(t.amount) - mine(t)) > v) throw new Error('Tus amigos deben más que ese monto. Cambia primero la columna Amigos.');
     t.amount = t.type === 'income' ? v : -v;
+    syncDebtInfo(t);
   }
-  if (f === 'type') { if (v === 'income' && debtsOf(t.id).length) throw new Error('Un ingreso no se divide entre amigos.'); if (v !== t.type) { t.type = v; t.amount = -t.amount; t.category = guessCategory(t.name, v); } }
+  if (f === 'type') { if (v === 'income' && (debtsOf(t.id).length || oweOf(t.id))) throw new Error('Un ingreso no se divide entre amigos.'); if (v !== t.type) { t.type = v; t.amount = -t.amount; t.category = guessCategory(t.name, v); } }
   if (f === 'category') t.category = raw ? v : 'Otra';
   if (f === 'date') { t.created_at = toDate(v).toISOString(); syncDebtInfo(t); }
-  if (f === 'friends') { if (raw && t.type === 'income') throw new Error('Un ingreso no se divide entre amigos.'); setShares(t, parseShares(raw, Math.abs(t.amount))); }
+  if (f === 'friends') { if (raw && t.type === 'income') throw new Error('Un ingreso no se divide entre amigos.'); const who = payerIn(raw); if (who) { setShares(t, []); setPayer(t, ensureFriend(who)); } else { setPayer(t, null); setShares(t, parseShares(raw, Math.abs(t.amount))); } }
   return k;
 }
 function run(fn) {
@@ -202,7 +206,7 @@ function edit(initial) {
       dl.innerHTML = [...new Set([...base, ...state.transactions.filter((t) => t.type === (r.type || 'expense')).map((t) => t.category)])].map((c) => `<option value="${esc(catLabel(c))}">`).join('');
       document.body.append(dl); inp.setAttribute('list', id);
     }
-    if (f === 'friends') inp.placeholder = 'Jason 15, Aldair 20';
+    if (f === 'friends') inp.placeholder = 'Jason 15, o Pagó Jason';
     if (f === 'date') inp.placeholder = 'día/mes';
   }
   inp.setAttribute('aria-label', COLS[cur.c].label);

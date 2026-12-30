@@ -42,7 +42,7 @@ function billsText(rows: any[], title: string, withDate = false) {
 async function spent(user_id: string, month: string) {
   const from = `${month}-01T05:00:00Z`, to = `${addMonths(month, 1)}-01T05:00:00Z`;
   const tx = await all(() => db.from('transactions').select('id,amount,type,category').eq('user_id', user_id).gte('created_at', from).lt('created_at', to).order('id'));
-  const ds = await all(() => db.from('debts').select('id,transaction_id,amount').eq('user_id', user_id).not('transaction_id', 'is', null).gte('debt_date', `${month}-01`).lt('debt_date', `${addMonths(month, 1)}-01`).order('id'));
+  const ds = await all(() => db.from('debts').select('id,transaction_id,amount').eq('user_id', user_id).eq('direction', 'lent').not('transaction_id', 'is', null).gte('debt_date', `${month}-01`).lt('debt_date', `${addMonths(month, 1)}-01`).order('id'));
   const lent = new Map<number, number>();
   for (const d of ds) lent.set(d.transaction_id, (lent.get(d.transaction_id) ?? 0) + d.amount);
   const s = { own: 0, lent: 0, income: 0, cats: {} as Record<string, number>, count: tx.length, pair: null as any, both: 0 };
@@ -60,9 +60,10 @@ async function spent(user_id: string, month: string) {
 async function closeText(user_id: string, month: string, partial = false) {
   const s = await spent(user_id, month), p = await spent(user_id, addMonths(month, -1));
   const fs = must(await db.from('friends').select('id,name').eq('user_id', user_id)) as any[];
-  const ds = (await all(() => db.from('debts').select('id,friend_id,amount,paid_amount').eq('user_id', user_id).order('id'))).filter((d) => d.amount > d.paid_amount);
-  const owe = fs.map((f) => ({ name: f.name, n: money(ds.filter((d) => d.friend_id === f.id).reduce((a, d) => a + d.amount - d.paid_amount, 0)) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
-  if (!s.count && !owe.length) return '';
+  const ds = (await all(() => db.from('debts').select('id,friend_id,amount,paid_amount,direction').eq('user_id', user_id).order('id'))).filter((d) => d.amount > d.paid_amount);
+  const by = (dir: string) => fs.map((f) => ({ name: f.name, n: money(ds.filter((d) => d.friend_id === f.id && d.direction === dir).reduce((a, d) => a + d.amount - d.paid_amount, 0)) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
+  const owe = by('lent'), mine = by('owe');
+  if (!s.count && !owe.length && !mine.length) return '';
   const diff = !partial && p.own > 0 ? Math.round(((s.own - p.own) / p.own) * 100) : 0;
   const cats = Object.entries(s.cats).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, n]) => `${c === 'Educacion' ? 'Educación' : c}: ${S(n)}`);
   const left = money(s.income - s.own), bal = Number(s.pair?.balance ?? 0);
@@ -70,7 +71,8 @@ async function closeText(user_id: string, month: string, partial = false) {
     `${partial ? `Así va ${monthName(month)}` : `Cierre de ${monthName(month)}`}`,
     `Gastaste ${S(s.own)}.${diff ? ` Es ${Math.abs(diff)}% ${diff > 0 ? 'más' : 'menos'} que en ${monthName(addMonths(month, -1))}.` : ''}${s.both ? `\nIncluye ${S(s.both)} de tu parte con ${s.pair.partner}.` : ''}${s.lent ? `\nAdemás pusiste ${S(s.lent)} por tus amigos.` : ''}${s.income ? `\nTe entraron ${S(s.income)}: ${left >= 0 ? `te quedaron ${S(left)}` : `te faltaron ${S(-left)}`}.` : ''}`,
     cats.length ? `En qué se fue más:\n${cats.join('\n')}` : '',
-    owe.length ? `Todavía te deben:\n${owe.map((o) => `${o.name}: ${S(o.n)}`).join('\n')}` : bal ? '' : 'Nadie te debe nada.',
+    owe.length ? `Todavía te deben:\n${owe.map((o) => `${o.name}: ${S(o.n)}`).join('\n')}` : bal || mine.length ? '' : 'Nadie te debe nada.',
+    mine.length ? `Tú debes:\n${mine.map((o) => `${o.name}: ${S(o.n)}`).join('\n')}` : '',
     bal ? `En pareja, ${bal > 0 ? `${s.pair.partner} te debe ${S(bal)}` : `le debes ${S(-bal)} a ${s.pair.partner}`}.` : ''
   ].filter(Boolean).join('\n\n');
 }

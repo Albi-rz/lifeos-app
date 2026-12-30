@@ -8,7 +8,7 @@ const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 const COLORS = ['#0E8F73', '#C2410C', '#B4338A', '#1D74C4', '#8A6A00', '#6D4AD9', '#A83250', '#3F7A1F'];
 const S = (n: number) => `S/ ${n.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`;
-const HELP = 'Escríbeme así:\n\ncena 50, Jason 15, Aldair 20\ntaxi 12 ayer\ncena 60 entre Jason y Aldair\nJason me debe 15\nJason pagó 15\nmercado 80 pareja\nsueldo 2500\n\n/deben  quién te debe\n/mes  cómo va tu mes';
+const HELP = 'Escríbeme así:\n\ncena 50, Jason 15, Aldair 20\ntaxi 12 ayer\ncena 60 entre Jason y Aldair\nJason me debe 15\nJason pagó 15\n\nCuando paga otro:\ncena 60 pagó Jason, mi parte 20\nJason me prestó 100\nle pagué 20 a Jason\n\nmercado 80 pareja\nsueldo 2500\n\n/deben  quién te debe y a quién le debes\n/mes  cómo va tu mes';
 
 let last = 0;
 const newId = () => (last = Math.max(last + 1, Date.now() * 1000 + Math.floor(Math.random() * 900)));
@@ -58,10 +58,10 @@ async function ensureFriend(user_id: string, name: string, list: Friend[]) {
   }
   return f;
 }
-async function openDebts(user_id: string, friend_id?: number) {
+async function openDebts(user_id: string, friend_id?: number, direction = 'lent') {
   const rows: any[] = [];
   for (let from = 0; ; from += 1000) {
-    let q = db.from('debts').select('*').eq('user_id', user_id);
+    let q = db.from('debts').select('*').eq('user_id', user_id).eq('direction', direction);
     if (friend_id) q = q.eq('friend_id', friend_id);
     const page = must(await q.order('debt_date').order('id').range(from, from + 999)) as any[];
     rows.push(...page);
@@ -80,11 +80,11 @@ async function pairOf(user_id: string, from = '1900-01-01', to = '1900-01-01') {
 const pairLine = (c: any) => c && Number(c.balance) ? (c.balance > 0 ? `En pareja, ${c.partner} te debe ${S(money(c.balance))}.` : `En pareja, le debes ${S(money(-c.balance))} a ${c.partner}.`) : '';
 
 async function owedText(user_id: string) {
-  const [fs, ds] = [await friendsOf(user_id), await openDebts(user_id)];
-  const lines = fs.map((f) => ({ f, ds: ds.filter((d) => d.friend_id === f.id) })).filter((x) => x.ds.length).sort((a, b) => left(b.ds) - left(a.ds))
+  const fs = await friendsOf(user_id), ds = await openDebts(user_id), os = await openDebts(user_id, undefined, 'owe');
+  const group = (ds: any[]) => fs.map((f) => ({ f, ds: ds.filter((d) => d.friend_id === f.id) })).filter((x) => x.ds.length).sort((a, b) => left(b.ds) - left(a.ds))
     .map(({ f, ds }) => `${f.name}: ${S(left(ds))} (${ds.slice(0, 4).map((d) => d.concept.toLowerCase()).join(', ')}${ds.length > 4 ? '…' : ''})`);
   const pair = pairLine(await pairOf(user_id));
-  return [lines.length ? `Te deben ${S(left(ds))}\n\n${lines.join('\n')}` : pair ? '' : 'Nadie te debe nada.', pair].filter(Boolean).join('\n\n');
+  return [ds.length ? `Te deben ${S(left(ds))}\n${group(ds).join('\n')}` : pair || os.length ? '' : 'Nadie te debe nada y no debes nada.', os.length ? `Debes ${S(left(os))}\n${group(os).join('\n')}` : '', pair].filter(Boolean).join('\n\n');
 }
 async function monthText(user_id: string) {
   const now = limaNow();
@@ -93,7 +93,7 @@ async function monthText(user_id: string) {
   const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 5)).toISOString();
   const tx = must(await db.from('transactions').select('id,amount,type,category').eq('user_id', user_id).gte('created_at', from).lt('created_at', to).limit(1000)) as any[];
   const month = day(now).slice(0, 7);
-  const ds = must(await db.from('debts').select('transaction_id,amount').eq('user_id', user_id).not('transaction_id', 'is', null).gte('debt_date', `${month}-01`).limit(1000)) as any[];
+  const ds = must(await db.from('debts').select('transaction_id,amount').eq('user_id', user_id).eq('direction', 'lent').not('transaction_id', 'is', null).gte('debt_date', `${month}-01`).limit(1000)) as any[];
   const lent = new Map<number, number>();
   for (const d of ds) lent.set(d.transaction_id, (lent.get(d.transaction_id) ?? 0) + d.amount);
   const cats: Record<string, number> = {}; let own = 0, paid = 0, inc = 0;
@@ -124,20 +124,20 @@ async function register(chat: number, user_id: string, line: string) {
   const suffix = isToday ? '' : ` (${when.split('-').reverse().slice(0, 2).join('/')})`;
 
   if (p.kind === 'shared' || p.kind === 'sharedpay') {
-    const pay = p.kind === 'sharedpay', owed = money(c.balance), n = pay ? p.amount ?? owed : p.amount, id = newId();
-    if (pay && owed <= 0) return say(chat, `${c.partner} no te debe nada.`);
-    if (pay && n > owed) return say(chat, `${c.partner} solo te debe ${S(owed)}.`);
-    must(await db.from('shared_expenses').insert({ id, couple_id: c.couple_id, payer: pay ? c.partner_id : user_id, kind: pay ? 'payment' : 'expense', concept: pay ? 'Pago' : p.concept.slice(0, 120), category: pay ? 'Otra' : p.category, amount: n, other_share: pay ? n : p.other, day: when }));
+    const pay = p.kind === 'sharedpay', owed = money(p.mine ? -c.balance : c.balance), n = pay ? p.amount ?? owed : p.amount, id = newId();
+    if (pay && owed <= 0) return say(chat, p.mine ? `No le debes nada a ${c.partner}.` : `${c.partner} no te debe nada.`);
+    if (pay && n > owed) return say(chat, p.mine ? `A ${c.partner} solo le debes ${S(owed)}.` : `${c.partner} solo te debe ${S(owed)}.`);
+    must(await db.from('shared_expenses').insert({ id, couple_id: c.couple_id, payer: (pay ? !p.mine : p.byPartner) ? c.partner_id : user_id, kind: pay ? 'payment' : 'expense', concept: pay ? 'Pago' : p.concept.slice(0, 120), category: pay ? 'Otra' : p.category, amount: n, other_share: pay ? n : p.other, day: when }));
     const after = pairLine(await pairOf(user_id)) || 'Están a mano.';
-    return say(chat, `${pay ? `${c.partner} te pagó ${S(n)}` : `En pareja: ${p.concept} ${S(n)}${suffix}\nTu parte: ${S(money(n - p.other))}. La de ${c.partner}: ${S(p.other)}`}\n\n${after}`, `s:${id}`);
+    return say(chat, `${pay ? (p.mine ? `Le pagaste ${S(n)} a ${c.partner}` : `${c.partner} te pagó ${S(n)}`) : `En pareja: ${p.concept} ${S(n)}${suffix}${p.byPartner ? `, pagó ${c.partner}` : ''}\nTu parte: ${S(p.byPartner ? p.other : money(n - p.other))}. La de ${c.partner}: ${S(p.byPartner ? money(n - p.other) : p.other)}`}\n\n${after}`, `s:${id}`);
   }
 
-  if (p.kind === 'payment') {
-    const f = findFriend(fs, p.friend);
+  if (p.kind === 'payment' || p.kind === 'mypay') {
+    const my = p.kind === 'mypay', f = findFriend(fs, p.friend);
     if (!f) return say(chat, `No tienes a nadie llamado ${p.friend}.`);
-    const ds = await openDebts(user_id, f.id), owed = left(ds);
-    if (!owed) return say(chat, `${f.name} no te debe nada.`);
-    if (p.amount && p.amount > owed) return say(chat, `${f.name} solo te debe ${S(owed)}.`);
+    const ds = await openDebts(user_id, f.id, my ? 'owe' : 'lent'), owed = left(ds);
+    if (!owed) return say(chat, my ? `No le debes nada a ${f.name}.` : `${f.name} no te debe nada.`);
+    if (p.amount && p.amount > owed) return say(chat, my ? `A ${f.name} solo le debes ${S(owed)}.` : `${f.name} solo te debe ${S(owed)}.`);
     let rest = p.amount ?? owed;
     for (const d of ds) {
       if (rest <= 0) break;
@@ -146,7 +146,16 @@ async function register(chat: number, user_id: string, line: string) {
       rest = money(rest - x);
     }
     const now = money(owed - (p.amount ?? owed));
-    return say(chat, `${f.name} te pagó ${S(p.amount ?? owed)}. ${now ? `Todavía debe ${S(now)}.` : 'Están a mano.'}`);
+    return say(chat, my ? `Le pagaste ${S(p.amount ?? owed)} a ${f.name}. ${now ? `Todavía le debes ${S(now)}.` : 'Ya no le debes nada.'}` : `${f.name} te pagó ${S(p.amount ?? owed)}. ${now ? `Todavía debe ${S(now)}.` : 'Ya no te debe nada.'}`);
+  }
+
+  if (p.kind === 'owe') {
+    const had = fs.length, f = await ensureFriend(user_id, p.friend, fs), id = newId(), tid = p.loan ? null : newId();
+    if (tid) must(await db.from('transactions').insert({ id: tid, user_id, name: p.concept, category: p.category, amount: -p.amount, type: 'expense', icon: '💳', iconbg: 'rgba(239,68,68,0.15)', created_at }));
+    const { error } = await db.from('debts').insert({ id, user_id, friend_id: f.id, transaction_id: tid, concept: p.concept, amount: p.amount, debt_date: when, direction: 'owe' });
+    if (error) { if (tid) await db.from('transactions').delete().eq('id', tid).eq('user_id', user_id); throw new Error(error.message); }
+    const all = left(await openDebts(user_id, f.id, 'owe'));
+    return say(chat, `${p.loan ? `${f.name} te prestó ${S(p.amount)}${suffix}` : `Guardado: ${p.concept} ${S(p.amount)}${suffix}\nPagó ${f.name}. Cuenta en tu mes porque es tu parte.`}\n\nLe debes ${S(all)} a ${f.name}${all > p.amount ? ' en total' : ''}.${fs.length > had ? `\n\nAmigo nuevo: ${f.name}` : ''}`, tid ? `t:${tid}` : `d:${id}`);
   }
 
   const news: string[] = [];

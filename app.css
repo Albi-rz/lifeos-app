@@ -214,3 +214,5 @@ button:active { opacity: .75; }
 .auth .link { min-height: 36px; }
 /* Edge agrega su propio ojito; dejamos solo el nuestro */
 input::-ms-reveal, input::-ms-clear { display: none; }
+.sheet .owe { color: var(--out); }
+[hidden] { display: none !important; }
