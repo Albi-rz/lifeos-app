@@ -4,20 +4,20 @@ import * as M from './model.js';
 
 const LIB = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
 const load = () => (window.ExcelJS ? Promise.resolve() : new Promise((ok, no) => { const s = document.createElement('script'); s.src = LIB; s.onload = ok; s.onerror = () => { s.remove(); no(new Error('sin internet')); }; document.head.append(s); }));
-const SOLES = '"S/" #,##0.00', NAVY = 'FF0E2038';
+const SOLES = '"S/" #,##0.00', NAVY = 'FF0E2038', FONT = { name: 'Calibri', size: 11 };
 const day = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
 
 function sheet(wb, name, cols) {
   const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }], pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
-  ws.columns = cols.map(([header, width, numFmt]) => ({ header, width, style: numFmt ? { numFmt } : {} }));
-  ws.getRow(1).eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } }; c.alignment = { vertical: 'middle' }; });
+  ws.columns = cols.map(([header, width, numFmt]) => ({ header, width, style: { font: FONT, ...(numFmt && { numFmt }), ...(/yyyy/.test(numFmt || '') && { alignment: { horizontal: 'left' } }) } }));
+  ws.getRow(1).eachCell((c) => { c.font = { ...FONT, bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } }; c.alignment = { vertical: 'middle', horizontal: cols[c.col - 1][2] && !/yyyy/.test(cols[c.col - 1][2]) ? 'right' : 'left' }; });
   ws.getRow(1).height = 22;
   return ws;
 }
 const total = (ws, label, at, cells) => {
   const r = ws.getRow(at); r.getCell(1).value = label;
   for (const [col, formula, result] of cells) r.getCell(col).value = { formula, result };
-  r.font = { bold: true }; r.eachCell((c) => { c.border = { top: { style: 'thin' } }; });
+  r.eachCell((c) => { c.font = { ...FONT, bold: true }; c.border = { top: { style: 'thin' } }; });
 };
 
 export async function buildMonth(month, title) {
@@ -41,7 +41,7 @@ export async function buildMonth(month, title) {
   cats.forEach(({ c, n, b }, i) => {
     const r = i + 2, label = M.catLabel(c);
     res.addRow([label, { formula: `SUMIFS(Movimientos!$F$2:$F$${end},Movimientos!$C$2:$C$${end},A${r},Movimientos!$D$2:$D$${end},"Gasto")`, result: n }, b, b ? { formula: `B${r}/C${r}`, result: n / b } : null]);
-    if (b && n > b) res.getCell(`D${r}`).font = { bold: true, color: { argb: 'FFB8324A' } };
+    if (b && n > b) res.getCell(`D${r}`).font = { ...FONT, bold: true, color: { argb: 'FFB8324A' } };
   });
   const e2 = Math.max(2, cats.length + 1);
   total(res, 'Total gastado', e2 + 2, [[2, `SUM(B2:B${e2})`, s.own]]);
