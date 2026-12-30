@@ -20,7 +20,7 @@ const ICON = {
 };
 const NAV = [['mes', 'Mes'], ['hoja', 'Hoja'], ['amigos', 'Amigos'], ['fijos', 'Fijos'], ['habitos', 'Hábitos']];
 
-const known = () => ({ friends: state.friends, partner: M.partnerName(), rate: M.rate() });
+const known = () => ({ friends: state.friends, partner: M.partnerName(), rate: M.rate(), rateOn: (d) => M.rateOn(localDate(d)) });
 let toastT;
 function toast(msg, kind, undo) {
   const el = $('#toast');
@@ -76,7 +76,7 @@ function notes(p) {
   return p.doubts.map((d) => `<div class="doubt"><span>¿"${esc(d.name)}" es ${esc(d.like.name)}?</span><button type="button" class="btn sm" data-a="same" data-n="${esc(d.name)}" data-id="${d.like.id}">Sí, es ${esc(d.like.name)}</button><button type="button" class="btn quiet sm" data-a="other" data-n="${esc(d.name)}">Es otra persona</button></div>`).join('')
     + (p.news.length && !['payment', 'mypay'].includes(p.kind) ? `<div class="read">Se agregará a tus amigos: ${esc(p.news.join(', '))}.</div>` : '');
 }
-const quickRead = () => { const v = ui.draft.trim() && parseEntry(ui.draft, known()); return readEntry() + (v?.usd ? `<div class="read">${D(v.usd)} son ${S(v.amount)} con el cambio de hoy, ${v.rate.toFixed(2)}.</div>` : '') + (v ? notes(v) : '') + friendChips(); };
+const quickRead = () => { const v = ui.draft.trim() && parseEntry(ui.draft, known()); return readEntry() + (v?.usd ? `<div class="read">${D(v.usd)} son ${S(v.amount)} con el dólar a ${v.rate.toFixed(2)}.${v.kind === 'owe' ? ' Se fija el día que pagues.' : ''}</div>` : '') + (v ? notes(v) : '') + friendChips(); };
 function readEntry() {
   const v = ui.draft;
   if (!v.trim()) return `<div class="read">¿Pagó otro? Escribe "cena 60 pagó Jason, mi parte 20". También entiende "taxi 12 ayer" o "le pagué 20 a Jason".</div>`;
@@ -121,7 +121,7 @@ function viewMes() {
         ${s.owed ? ` De eso, ${S(s.owed)} lo pagaron tus amigos por ti.` : ''}${s.shared ? ` Incluye ${S(s.shared)} de tu parte en gastos con ${esc(M.couple()?.other?.name || 'tu pareja')}.` : ''}
         ${diff === null || !s.own ? '' : diff === 0 ? ` Vas igual que en ${monthName(prev, false)}.` : ` ${Math.abs(diff)}% ${diff > 0 ? 'más' : 'menos'} que en ${monthName(prev, false)}.`}</p>
         ${s.lent ? splitBar(s.own, Object.entries(lentBy).map(([id, n]) => ({ name: M.friendById(+id)?.name || '?', color: M.friendById(+id)?.color, amount: money(n) }))) : ''}
-        <p class="small soft" style="margin-top:8px">Ingresos ${S(s.income)}. Te ${s.income - s.own >= 0 ? 'quedan' : 'faltan'} ${S(Math.abs(money(s.income - s.own)))}.</p></section>
+        <p class="small soft" style="margin-top:8px">${fxNow() ? `${fxNow()} ` : ''}Ingresos ${S(s.income)}. Te ${s.income - s.own >= 0 ? 'quedan' : 'faltan'} ${S(Math.abs(money(s.income - s.own)))}.</p></section>
       <section class="panel"><header><h2>En qué se fue</h2><button class="link" data-a="budget">Poner un límite</button></header>
         ${cats.length ? cats.map(({ c, n, b }) => `<button class="cat" data-a="budget" data-c="${esc(c)}"><span class="line"><span><i class="dot" style="background:${M.catColor(c)}"></i>${esc(M.catLabel(c))}</span><span class="num ${b && n > b ? 'out' : ''}">${S(money(n))}${b ? ` <span class="soft">de ${S(b)}</span>` : ''}</span></span><span class="meter" style="display:block;--c:${b && n > b ? 'var(--out)' : M.catColor(c)}"><i style="width:${Math.min(100, (n / (b || max)) * 100)}%"></i></span></button>`).join('') : '<p class="empty">Cuando registres gastos verás aquí el reparto por categoría.</p>'}</section>
       <section class="panel"><header><h2>Metas de ahorro</h2><button class="link" data-a="goal">Nueva meta</button></header>
@@ -168,7 +168,7 @@ function viewAmigos() {
   ${debt ? `<p class="close-line">Tú les debes <b class="out">${S(debt)}</b> a tus amigos.</p>` : ''}
   <div class="stack">${pairCard()}${cards.map(({ f, owed, owe, list }) => `<section class="friend"><header>${face(f, 'lg')}<div class="grow"><h2>${esc(f.name)}</h2>${f.aliases?.length ? `<span class="small soft">También ${esc(f.aliases.join(', '))}. </span>` : ''}<span class="${owe > owed ? 'out' : 'in'}">${owed && owe ? `Te debe ${S(owed)} y le debes ${S(owe)}. ${owed === owe ? 'Quedan a mano.' : owed > owe ? `Al final te debe ${S(money(owed - owe))}.` : `Al final le debes ${S(money(owe - owed))}.`}` : owed ? `Te debe ${S(owed)}` : owe ? `Le debes ${S(owe)}` : 'Están a mano'}</span></div>
     <div class="tools">${owed && owe ? `<button class="btn sm" data-a="even" data-id="${f.id}">Quedamos a mano</button>` : ''}${owe ? `<button class="btn ${owed ? 'quiet ' : ''}sm" data-a="ipaid" data-id="${f.id}">Ya le pagué</button><button class="btn quiet sm" data-a="ipart" data-id="${f.id}">Le pagué una parte</button>` : ''}${owed ? `<button class="btn ${owe ? 'quiet ' : ''}sm" data-a="payall" data-id="${f.id}">Me pagó todo</button><button class="btn quiet sm" data-a="partial" data-id="${f.id}">Pagó una parte</button><button class="btn quiet sm" data-a="remind" data-id="${f.id}">Recordarle</button>` : ''}<button class="btn quiet sm" data-a="friend" data-id="${f.id}">Editar</button></div></header>
-    ${list.length ? `<div class="rows">${list.map((d) => { const p = M.pending(d), o = M.isOwe(d); return `<div class="row ${p <= 0 ? 'paid' : ''}"><label class="check"><input type="checkbox" data-a="toggle" data-id="${d.id}" ${p <= 0 ? 'checked' : ''}><span class="grow"><b>${esc(d.concept || 'Deuda')}</b><span class="small soft">${dayLabel(d.debt_date)}${o ? (d.transaction_id ? `, pagó ${esc(f.name)}` : ', te prestó') : ''}${p > 0 && d.paid_amount ? `, ya ${o ? 'pagaste' : 'pagó'} ${S(d.paid_amount)}` : ''}${p <= 0 && d.paid_at ? `, ${o ? 'pagaste' : 'pagó'} ${dayLabel(localDate(new Date(d.paid_at))).toLowerCase()}` : ''}</span></span></label><span class="num ${p <= 0 ? '' : o ? 'out' : 'in'}">${o ? 'Debes ' : ''}${S(p > 0 ? p : d.amount)}</span>${d.transaction_id ? '' : `<button class="icon" data-a="deldebt" data-id="${d.id}" aria-label="Borrar deuda">×</button>`}</div>`; }).join('')}</div>` : ''}</section>`).join('')}
+    ${list.length ? `<div class="rows">${list.map((d) => { const p = M.pending(d), o = M.isOwe(d); return `<div class="row ${p <= 0 ? 'paid' : ''}"><label class="check"><input type="checkbox" data-a="toggle" data-id="${d.id}" ${p <= 0 ? 'checked' : ''}><span class="grow"><b>${esc(d.concept || 'Deuda')}</b><span class="small soft">${dayLabel(d.debt_date)}${o ? (d.transaction_id ? `, pagó ${esc(f.name)}` : ', te prestó') : ''}${p > 0 && d.paid_amount ? `, ya ${o ? 'pagaste' : 'pagó'} ${S(d.paid_amount)}` : ''}${p <= 0 && d.paid_at ? `, ${o ? 'pagaste' : 'pagó'} ${dayLabel(localDate(new Date(d.paid_at))).toLowerCase()}` : ''}</span></span></label><span class="num ${p <= 0 ? '' : o ? 'out' : 'in'}">${o ? 'Debes ' : ''}${d.usd && p > 0 ? `${D(M.usdLeft(d))} <small class="soft">hoy ${S(p)}</small>` : S(p > 0 ? p : d.amount)}</span>${d.transaction_id ? '' : `<button class="icon" data-a="deldebt" data-id="${d.id}" aria-label="Borrar deuda">×</button>`}</div>`; }).join('')}</div>` : ''}</section>`).join('')}
   ${state.friends.length ? '' : '<section class="panel"><p class="empty">Agrega a tus amigos con sus apodos. Así, escribas "Jason" o "Jeison", siempre se le anota a la misma persona.</p></section>'}
 </div>`;
 }
@@ -315,9 +315,10 @@ const TYPE = [['expense', 'Gasto'], ['income', 'Ingreso']];
 const byId = (t, id) => state[t].find((r) => r.id === +id);
 const amountOf = (v) => { const n = parseAmount(v); if (!(n > 0)) throw new Error('Escribe un monto mayor a cero.'); return n; };
 
-const fxHint = (v, cur) => { if (cur !== 'USD') return ''; const n = parseAmount(v || ''); if (!M.rate()) return 'Se pasará a soles cuando tenga el tipo de cambio.'; return `${n > 0 ? `Hoy serían ${S(money(n * M.rate()))}. ` : ''}Se pasa a soles solo, con el cambio del día en que toca. <a class="link" target="_blank" rel="noopener" href="https://www.exchangerate-api.com">Fuente del cambio</a>`; };
+const fxNow = () => { const i = M.rateInfo(); if (!i) return ''; const m = Math.max(0, Math.round((Date.now() - new Date(i.updated_at || M.toDate(i.day))) / 6e4)); return `Dólar a S/ ${Number(i.usd_pen).toFixed(3)}, actualizado ${m < 2 ? 'ahora' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `el ${dayLabel(i.day).toLowerCase()}`}.`; };
+const fxHint = (v, cur) => { if (cur !== 'USD') return ''; const n = parseAmount(v || ''); if (!M.rate()) return 'Se pasará a soles cuando tenga el tipo de cambio.'; return `${n > 0 ? `Hoy serían ${S(money(n * M.rate()))}. ` : ''}Se pasa a soles solo, con el cambio del día en que toca.`; };
 const FORMS = {
-  tx(id) { const t = byId('transactions', id); form('Editar movimiento', 'tx', id, `${field('Concepto', 'name', t.name, 'required')}<div class="two">${field(t.usd ? 'Monto en soles' : 'Monto', 'amount', Math.abs(t.amount), 'inputmode="decimal" required')}${field('Fecha', 'day', M.txDay(t), 'type="date" required')}</div>${t.usd ? `<p class="small soft">Fueron ${D(t.usd)}. Si tu banco te cobró otro monto en soles, corrígelo aquí.</p>` : ''}${select('Categoría', 'category', catOpts(t.type, t.category), t.category)}${t.type === 'income' ? '' : `${select('Quién pagó', 'payer', [['', 'Yo'], ...state.friends.map((f) => [f.id, f.name]), ['otro', 'Otra persona']], M.oweOf(t.id)?.friend_id || '')}${showIf('payer', false, field('Nombre', 'newname', '', 'maxlength="60" placeholder="Se agrega a tus amigos"'))}<div data-if="me" ${M.oweOf(t.id) ? 'hidden' : ''}>${field('Te deben', 'friends', M.oweOf(t.id) ? '' : M.sharesText(t), 'placeholder="Jason 15, Aldair 20"')}</div><p class="small soft" data-if="other" ${M.oweOf(t.id) ? '' : 'hidden'}>En el monto pon solo tu parte: eso es lo que le debes.</p>`}`, { del: 'deltx' }); },
+  tx(id) { const t = byId('transactions', id); form('Editar movimiento', 'tx', id, `${field('Concepto', 'name', t.name, 'required')}<div class="two">${field(t.usd ? 'Monto en soles' : 'Monto', 'amount', Math.abs(t.amount), 'inputmode="decimal" required')}${field('Fecha', 'day', M.txDay(t), 'type="date" required')}</div>${t.usd ? `<p class="small soft">Fueron ${D(t.usd)}. ${M.oweOf(t.id)?.usd && M.pending(M.oweOf(t.id)) > 0 ? 'Se ajusta solo con el cambio hasta que pagues. Si lo cambias aquí, queda fijo en soles.' : 'Si tu banco te cobró otro monto en soles, corrígelo aquí.'}</p>` : ''}${select('Categoría', 'category', catOpts(t.type, t.category), t.category)}${t.type === 'income' ? '' : `${select('Quién pagó', 'payer', [['', 'Yo'], ...state.friends.map((f) => [f.id, f.name]), ['otro', 'Otra persona']], M.oweOf(t.id)?.friend_id || '')}${showIf('payer', false, field('Nombre', 'newname', '', 'maxlength="60" placeholder="Se agrega a tus amigos"'))}<div data-if="me" ${M.oweOf(t.id) ? 'hidden' : ''}>${field('Te deben', 'friends', M.oweOf(t.id) ? '' : M.sharesText(t), 'placeholder="Jason 15, Aldair 20"')}</div><p class="small soft" data-if="other" ${M.oweOf(t.id) ? '' : 'hidden'}>En el monto pon solo tu parte: eso es lo que le debes.</p>`}`, { del: 'deltx' }); },
   rec(id) {
     const r = id ? byId('recurring_transactions', id) : { type: 'expense', frequency: 'monthly', next_date: localDate(), category: 'Servicios' };
     form(id ? 'Editar pago fijo' : 'Nuevo pago fijo', 'rec', id, `${field('Nombre', 'name', r.name || '', 'required placeholder="Alquiler"')}<div class="two">${field('Monto', 'amount', r.amount ? Math.abs(r.amount) : '', 'inputmode="decimal" required')}${select('Moneda', 'currency', [['PEN', 'Soles'], ['USD', 'Dólares']], r.currency || 'PEN')}</div><p class="small soft" id="fx">${fxHint(r.amount, r.currency)}</p>${select('Tipo', 'type', TYPE, r.type)}<div class="two">${select('Se repite', 'frequency', Object.entries(M.FREQ).map(([k, f]) => [k, f.label]), r.frequency)}${field('Próximo pago', 'next', r.next_date || localDate(), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(r.type, r.category), r.category)}${id ? `<label class="check"><input type="checkbox" name="active" ${r.active === false ? '' : 'checked'}><span>Registrarlo solo cuando llegue la fecha</span></label>` : ''}`, { del: id && 'delrec' });
@@ -342,6 +343,12 @@ const FORMS = {
   settle() { const c = M.couple(), n = M.balance(); form(n > 0 ? `${esc(c.other.name)} te pagó` : `Le pagaste a ${esc(c.other.name)}`, 'settle', '', field('Cuánto', 'amount', Math.abs(n), 'inputmode="decimal" required')); },
   invite() { const c = M.couple(); form('Invitar a mi pareja', 'invite', '', `<p class="soft">Los dos verán y podrán editar solo los gastos en pareja. Tus gastos, amigos y pagos fijos siguen siendo tuyos.</p>${field('Tu nombre, como lo verá tu pareja', 'name', c?.me.name || '', 'required maxlength="40"')}<div id="inv"></div>`, { save: 'Crear invitación' }); },
   leaveask() { open(`<h2>¿Dejar de compartir?</h2><div class="body"><p>Ya no podrás ver los gastos en pareja y ninguno podrá agregar más. ${esc(M.couple().other.name)} conserva el historial. No se puede deshacer.</p><div class="actions"><button class="btn quiet" data-a="close">Seguir compartiendo</button><button class="btn danger" data-a="leave">Dejar de compartir</button></div></div>`); },
+  // con dolares de por medio pregunta que dia pagaste: ese dia manda el cambio
+  payusd(id, _, amount) {
+    const f = byId('friends', id);
+    form(`${amount ? 'Pago a' : 'Pagar a'} ${esc(f.name)}`, 'payusd', id, `<p>Le debes ${D(M.usdOwed(f.id))}${solesOnly(f.id) ? ` y ${S(solesOnly(f.id))}` : ''}.</p>${field('Qué día pagaste', 'day', localDate(), `type="date" required max="${localDate()}"`)}<p class="quote" id="payfx"></p><input type="hidden" name="amount" value="${amount || ''}"><input type="hidden" name="rate">`, { save: 'Ya le pagué' });
+    payFx();
+  },
   ipart(id) { const f = byId('friends', id); form(`Le pagué una parte a ${esc(f.name)}`, 'ipart', id, `<p class="soft">Le debes ${S(M.oweTo(f.id))}. Se descuenta de lo más antiguo.</p>${field('Cuánto le pagaste', 'amount', '', 'inputmode="decimal" required')}`); },
   debt(_, el, pre = {}) {
     const pair = M.partnerName(), who = [...(pair ? [['pareja', pair, PAIR]] : []), ...[...state.friends].sort((a, b) => a.name.localeCompare(b.name)).map((f) => [f.id, f.name, f.color]), ['otro', 'Otra persona']];
@@ -349,7 +356,7 @@ const FORMS = {
     form('Anotar una deuda', 'debt', '', `${pills('Qué pasó', 'dir', [['lent', 'Me debe'], ['owe', 'Pagó o compró algo por mí'], ['loan', 'Me prestó plata']], pre.dir || 'lent')}
       ${pills('Quién', 'who', who, w)}${showIf('who', w === 'otro', field('Nombre', 'name', '', 'maxlength="60" autocapitalize="words" placeholder="Se agrega a tus amigos"'))}
       ${pills('Por qué', 'why', [...WHY.map((x) => [x, x]), ['otro', 'Otro']], y)}${showIf('why', y === 'otro', field('Cuéntalo en pocas palabras', 'concept', pre.why || '', 'maxlength="120" placeholder="Regalo de Lucía"'))}
-      <div class="two">${field('Cuánto', 'amount', '', 'inputmode="decimal" required')}${field('Fecha', 'day', pre.day || localDate(), 'type="date" required')}</div>${showIf('owe', pre.dir === 'owe', '<p class="small soft">Pon solo tu parte. Cuenta como gasto tuyo y queda como deuda.</p>')}`);
+      <div class="two">${field('Cuánto', 'amount', '', 'inputmode="decimal" required')}${select('Moneda', 'currency', [['PEN', 'Soles'], ['USD', 'Dólares']], 'PEN')}</div>${field('Fecha', 'day', pre.day || localDate(), 'type="date" required')}${showIf('owe', pre.dir === 'owe', '<p class="small soft">Pon solo tu parte. Cuenta como gasto tuyo y queda como deuda.</p>')}`);
   }
 };
 const SUBMIT = {
@@ -357,7 +364,7 @@ const SUBMIT = {
     const p = parseEntry(ui.draft, known());
     if (p.kind === 'error') { $('.read').textContent = p.message; $('.read').classList.add('bad'); return; }
     if (p.doubts.length) { $('.doubt').classList.add('ask'); $('.doubt button').focus(); return; }
-    if (p.kind === 'mypay') { const f = M.friendByName(p.friend); if (f && M.oweTo(f.id) > 0 && !(p.amount > M.oweTo(f.id))) { ui.draft = ''; ui.payer = false; iPaid(f, p.amount ?? undefined); return render(); } }
+    if (p.kind === 'mypay') { const f = M.friendByName(p.friend); if (f && M.oweTo(f.id) > 0 && !(p.amount > M.oweTo(f.id) + 0.05)) { ui.draft = ''; ui.payer = false; const day = localDate(p.date), r = M.usdOwed(f.id) ? M.rateOn(day) : null; iPaid(f, p.amount ?? undefined, day, r); return render(); } }
     const text = ui.draft; ui.draft = ''; ui.payer = false;
     if (!change(() => M.applyEntry(p))) { ui.draft = text; return; }
     const m = localDate(p.date).slice(0, 7); if (m !== ui.month && p.kind !== 'payment') { ui.month = m; }
@@ -411,6 +418,11 @@ const SUBMIT = {
       ui.month = d.day.slice(0, 7);
     }, 'Gasto en pareja guardado');
   },
+  payusd(d, id) {
+    const r = Number(d.rate);
+    if (!(r > 0)) return void toast('Espera un momento, estoy buscando el cambio de ese día.', 'error');
+    iPaid(byId('friends', id), Number(d.amount) || undefined, d.day, r);
+  },
   settle(d) { const owed = -M.balance(); const m = change(() => { const c = M.couple(), n = M.balance(), a = amountOf(d.amount); if (a > Math.abs(n)) throw new Error(`El saldo es ${S(Math.abs(n))}.`); M.addShared({ concept: 'Pago', amount: a, other: a, day: localDate(), payer: n > 0 ? c.other.user_id : c.me.user_id, kind: 'payment' }); }, owed > 0 ? null : 'Pago guardado');
     if (!m || owed <= 0) return m;
     paidNotice(M.couple().other.name, null, amountOf(d.amount), 'nuestros gastos', money(owed - amountOf(d.amount)), m.undo);
@@ -445,6 +457,7 @@ const SUBMIT = {
     const f = byId('friends', id), n = parseAmount(d.amount);
     if (!(n > 0)) return void toast('Escribe un monto mayor a cero.', 'error');
     if (n > M.oweTo(f.id)) return void toast(`A ${f.name} solo le debes ${S(M.oweTo(f.id))}.`, 'error');
+    if (M.usdOwed(f.id)) return void FORMS.payusd(id, null, n);
     iPaid(f, n); // reemplaza este formulario por el aviso
   },
   debt(d) {
@@ -452,15 +465,16 @@ const SUBMIT = {
       if (!d.who) throw new Error('Elige quién.');
       if (d.who === 'otro' && !d.name.trim()) throw new Error('Escribe el nombre de la persona.');
       if (d.why === 'otro' && !d.concept.trim()) throw new Error('Cuenta por qué, o elige una opción.');
-      const amount = amountOf(d.amount), why = d.why === 'otro' ? d.concept.trim() : d.why || '';
+      if (d.currency === 'USD' && !M.rate()) throw new Error('Todavía no tengo el tipo de cambio. Escribe el monto en soles.');
+      const usd = d.currency === 'USD' ? amountOf(d.amount) : null, amount = usd ? money(usd * M.rate()) : amountOf(d.amount), why = d.why === 'otro' ? d.concept.trim() : d.why || '';
       if (d.who === 'pareja') {
         const c = M.couple(), mine = d.dir === 'lent';
         M.addShared({ concept: why || 'Préstamo', category: M.guessCategory(why), amount, other: amount, day: d.day, payer: mine ? c.me.user_id : c.other.user_id, kind: d.dir === 'owe' || (mine && why && why !== 'Préstamo') ? 'expense' : 'payment' });
         return;
       }
       const f = d.who === 'otro' ? M.ensureFriend(d.name) : byId('friends', d.who);
-      if (d.dir === 'owe') M.setPayer(M.makeTx({ name: why || `Deuda con ${f.name}`, category: M.guessCategory(why), amount, type: 'expense', day: d.day }), f);
-      else M.addDebt({ name: f.name, concept: why || 'Préstamo', amount, day: d.day, direction: d.dir === 'loan' ? 'owe' : 'lent' });
+      if (d.dir === 'owe') M.setPayer(M.makeTx({ name: why || `Deuda con ${f.name}`, category: M.guessCategory(why), amount, type: 'expense', day: d.day, usd }), f);
+      else M.addDebt({ name: f.name, concept: why || 'Préstamo', amount, day: d.day, usd, direction: d.dir === 'loan' ? 'owe' : 'lent' });
     }, 'Deuda guardada');
     if (m) { ui.draft = ''; ui.payer = false; render(); }
     return m;
@@ -469,11 +483,27 @@ const SUBMIT = {
 
 /* ---------- cuando tu pagas: guardar y avisar ---------- */
 let lastPaid = null;
-function iPaid(f, amount) {
+const solesOnly = (id) => money(state.debts.filter((d) => d.friend_id === id && M.isOwe(d) && !d.usd).reduce((a, d) => a + M.pending(d), 0));
+let fxAsk = 0;
+async function payFx() {
+  const f = $('[data-form=payusd]'); if (!f) return;
+  const ask = ++fxAsk, id = +f.dataset.id, day = f.day.value, usd = M.usdOwed(id), rest = solesOnly(id);
+  f.rate.value = ''; $('#payfx').textContent = 'Buscando el cambio de ese día…';
+  const r = day ? await M.findRate(day) : null;
+  if (ask !== fxAsk || !f.isConnected) return;
+  if (!r) { $('#payfx').textContent = 'No encontré el cambio de ese día. Prueba con otra fecha.'; return; }
+  f.rate.value = r;
+  const all = money(usd * r + rest), part = Number(f.amount.value);
+  $('#payfx').textContent = `${D(usd)} a ${r.toFixed(3)} son ${S(money(usd * r))}.${rest ? ` Con lo demás, ${S(all)}.` : ''}${part ? ` De eso pagaste ${S(Math.min(part, all))}.` : ''}`;
+}
+function iPaid(f, amount, day, r) {
+  const usd = M.usdOwed(f.id);
+  if (usd && !r) r = M.rate();
   const open = state.debts.filter((d) => d.friend_id === f.id && M.isOwe(d) && M.pending(d) > 0), n = amount ?? M.oweTo(f.id);
   const what = open.length === 1 ? `${/^(préstamo|deuda con)/i.test(open[0].concept) ? 'lo que te debía' : open[0].concept.toLowerCase()} del ${M.toDate(open[0].debt_date).toLocaleDateString('es-PE', { day: 'numeric', month: 'long' })}` : 'lo que te debía';
-  const m = change(() => M.payFriend(f.id, amount, true), null);
-  if (m) paidNotice(f.name, f.phone, n, what, M.oweTo(f.id), m.undo);
+  let paid = n;
+  const m = change(() => { if (usd && r) M.revalue(f.id, r); if (amount && amount >= M.oweTo(f.id) - 0.05) amount = undefined; paid = M.payFriend(f.id, amount, true, day); }, null);
+  if (m) paidNotice(f.name, f.phone, paid, usd && !amount ? `${what} (${D(usd)} a ${r.toFixed(3)})` : what, M.oweTo(f.id), m.undo);
 }
 function paidNotice(name, phone, n, what, left, undo) {
   lastPaid = undo; $('#toast').className = '';
@@ -500,11 +530,11 @@ const ACT = {
   delbudget: (el) => { dlg.close(); change(() => { state.budgets = state.budgets.filter((b) => b.category !== el.dataset.id); }, 'Límite quitado'); },
   delfriend: (el) => { dlg.close(); const f = byId('friends', el.dataset.id); change(() => { state.debts = state.debts.filter((d) => d.friend_id !== f.id); drop('friends', f.id); }, `${f.name} y sus deudas, borrados`); },
   deldebt: (el) => change(() => drop('debts', el.dataset.id), 'Deuda borrada'),
-  ipaid: (el) => iPaid(byId('friends', el.dataset.id)),
+  ipaid: (el) => { const f = byId('friends', el.dataset.id); if (M.usdOwed(f.id)) FORMS.payusd(f.id); else iPaid(f); },
   undopaid: () => { const u = lastPaid; lastPaid = null; dlg.close(); u?.(); toast('Deshecho'); },
   even: (el) => { const f = byId('friends', el.dataset.id); change(() => { M.payFriend(f.id); M.payFriend(f.id, undefined, true); }, `${f.name} y tú quedaron a mano`); },
   payall: (el) => { const f = byId('friends', el.dataset.id); change(() => M.payFriend(f.id), `${f.name} ya no te debe`); },
-  toggle: (el) => change(() => { const d = byId('debts', el.dataset.id); if (M.pending(d) > 0) M.payDebt(d); else { d.paid_amount = 0; d.paid_at = null; } }, el.checked ? 'Marcado como pagado' : 'Marcado como pendiente'),
+  toggle: (el) => change(() => { const d = byId('debts', el.dataset.id); if (M.pending(d) > 0) M.payDebt(d); else { d.paid_amount = 0; d.usd_paid = 0; d.paid_at = null; } }, el.checked ? 'Marcado como pagado' : 'Marcado como pendiente'),
   remind: async (el) => {
     const f = byId('friends', el.dataset.id), ds = state.debts.filter((d) => d.friend_id === f.id && !M.isOwe(d) && M.pending(d) > 0), mine = M.oweTo(f.id), net = money(M.owedBy(f.id) - mine);
     if (net <= 0) return toast(`Le debes igual o más a ${f.name}. No hay nada que cobrarle.`);
@@ -616,6 +646,7 @@ document.addEventListener('input', (e) => {
   const showWhen = (id, on) => { const x = e.target.form?.querySelector(`[data-when=${id}]`); if (x) { x.hidden = !on; if (on) x.querySelector('input')?.focus(); } };
   if (e.target.closest('[data-form=debt]') && ['who', 'why'].includes(e.target.name)) showWhen(e.target.name, e.target.value === 'otro');
   if (e.target.closest('[data-form=debt]') && e.target.name === 'dir') showWhen('owe', e.target.value === 'owe');
+  if (e.target.name === 'day' && e.target.closest('[data-form=payusd]')) payFx();
   if (e.target.name === 'payer' && e.target.closest('[data-form=tx]')) showWhen('payer', e.target.value === 'otro');
   if (e.target.name === 'payer' && e.target.closest('[data-form=tx]')) for (const x of e.target.form.querySelectorAll('[data-if]')) x.hidden = (x.dataset.if === 'me') === !!e.target.value;
   if (e.target.name === 'type' && e.target.closest('[data-form=rec]')) { const c = e.target.form.category; c.innerHTML = catOpts(e.target.value).map(([v, l]) => `<option value="${v}">${l}</option>`).join(''); }
@@ -684,6 +715,8 @@ function start(user) {
 on('change', (what) => (what === 'status' ? renderSync() : render()));
 on('error', async (m) => { toast(m, 'error'); await load(); });
 addEventListener('online', () => load());
+// cada 10 minutos trae el cambio nuevo, si no estas escribiendo
+setInterval(() => { if (!document.hidden && state.user && !dlg.open && !isEditing() && !ui.draft) load(); }, 10 * 60e3);
 addEventListener('offline', () => { state.status = 'offline'; renderSync(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.user && !dlg.open) load(); }); // trae lo que mandaste por Telegram
 

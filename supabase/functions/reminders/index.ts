@@ -30,10 +30,10 @@ async function send(chat_id: number, text: string, view: string) {
   } catch (e) { console.error('Telegram no responde', (e as Error).name); return false; }
 }
 
-// tipo de cambio del dia: una fuente y, si falla, la de respaldo
+// tipo de cambio de ahora; tambien pone al dia lo que se debe en dolares: una fuente y, si falla, la de respaldo
 async function refreshRate(today: string) {
   const sources: [string, (j: any) => number][] = [
-    ['https://open.er-api.com/v6/latest/USD', (j) => j.rates?.PEN],
+    ['https://api.coinbase.com/v2/exchange-rates?currency=USD', (j) => j.data?.rates?.PEN],
     ['https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.min.json', (j) => j.usd?.pen]
   ];
   for (const [url, pick] of sources) {
@@ -41,7 +41,7 @@ async function refreshRate(today: string) {
       const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
       const n = Number(pick(await r.json()));
       if (!r.ok || !(n > 2 && n < 8)) throw new Error('respuesta rara');
-      must(await db.from('fx_rates').upsert({ day: today, usd_pen: Math.round(n * 10000) / 10000 }).select('day'));
+      must(await db.rpc('save_usd_rate', { p_day: today, p_rate: Math.round(n * 10000) / 10000 }));
       return n;
     } catch (e) { console.error('Cambio', new URL(url).host, (e as Error).message); }
   }
@@ -153,7 +153,11 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     if (body.action === 'test') return await sample(req);
     const key = req.headers.get('x-cron-key');
-    if (!['daily', 'rate'].includes(body.action) || !key || !must(await db.rpc('check_cron_key', { p_key: key }))) return json({ error: 'No autorizado' }, 401);
+    if (!['daily', 'rate'].includes(body.action) || !key) return json({ error: 'No autorizado' }, 401);
+    let valid = await db.rpc('check_cron_key', { p_key: key });
+    // recien encendido, el reloj del servidor puede ir unas decimas adelantado
+    if (valid.error) { await new Promise((ok) => setTimeout(ok, 1500)); valid = await db.rpc('check_cron_key', { p_key: key }); }
+    if (!must(valid)) return json({ error: 'No autorizado' }, 401);
     if (body.action === 'rate') return json({ cambio: await refreshRate(limaToday()) });
     return json(await daily(limaToday(), body.dry === true));
   } catch (e) { console.error(e); return json({ error: 'No se pudo enviar. Inténtalo de nuevo.' }, 500); }

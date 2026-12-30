@@ -22,6 +22,35 @@ export const inMonth = (day, month) => day.slice(0, 7) === month;
 export const monthTx = (month) => state.transactions.filter((t) => inMonth(txDay(t), month));
 // soles por dolar mas reciente (null si aun no hay)
 export const rate = () => state.fx_rates.reduce((a, r) => (!a || r.day > a.day ? r : a), null)?.usd_pen || null;
+export const rateInfo = () => state.fx_rates.reduce((a, r) => (!a || r.day > a.day ? r : a), null);
+// el cambio de ese dia o el anterior mas cercano que tengamos
+export function rateOn(day) {
+  const old = state.fx_rates.filter((r) => r.day <= day).reduce((a, r) => (!a || r.day > a.day ? r : a), null);
+  return old?.usd_pen || state.fx_rates.reduce((a, r) => (!a || r.day < a.day ? r : a), null)?.usd_pen || null;
+}
+// si no guardamos esa fecha, la busca en el historico
+export async function findRate(day) {
+  const has = state.fx_rates.find((r) => r.day === day);
+  if (has || day >= localDate()) return has?.usd_pen || rate();
+  try {
+    const r = await fetch(`https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${day}/v1/currencies/usd.min.json`);
+    const n = Number((await r.json()).usd.pen);
+    if (r.ok && n > 2 && n < 8) return Math.round(n * 10000) / 10000;
+  } catch { /* sin internet o sin dato: usamos el mas cercano */ }
+  return rateOn(day);
+}
+// dolares de un gasto si su monto en soles sigue siendo la conversion (si lo corregiste a mano, ya es en soles)
+const usdOf = (t) => (t.usd && rate() && Math.abs(Math.abs(t.amount) - t.usd * rate()) < 0.02 ? t.usd : null);
+export const usdLeft = (d) => (d.usd ? money(d.usd - (d.usd_paid || 0)) : 0);
+export const usdOwed = (friendId, owe = true) => money(state.debts.filter((d) => d.friend_id === friendId && isOwe(d) === owe && pending(d) > 0).reduce((a, d) => a + usdLeft(d), 0));
+// pone lo que debes en dolares al cambio 'r'
+export function revalue(friendId, r) {
+  for (const d of state.debts) if (d.friend_id === friendId && isOwe(d) && d.usd && usdLeft(d) > 0) {
+    d.amount = money((d.paid_amount || 0) + usdLeft(d) * r);
+    const t = state.transactions.find((x) => x.id === d.transaction_id);
+    if (t) t.amount = -d.amount;
+  }
+}
 export const recPen = (r) => (r.currency === 'USD' ? money(Math.abs(r.amount) * (rate() || 0)) : Math.abs(r.amount));
 export const isOwe = (d) => d.direction === 'owe'; // lo debes tu; lo demas te lo deben
 export const debtsOf = (txId) => state.debts.filter((d) => d.transaction_id === txId && !isOwe(d));
@@ -129,8 +158,8 @@ export function setShares(t, shares) {
     } else state.debts.push({ id: newId(), friend_id, transaction_id: t.id, concept: t.name, amount, paid_amount: 0, paid_at: null, debt_date: txDay(t), direction: 'lent' });
   }
 }
-const newDebt = (friend_id, transaction_id, concept, amount, day, direction = 'lent') => ({ id: newId(), friend_id, transaction_id, concept, amount, paid_amount: 0, paid_at: null, debt_date: day, direction });
-export function addDebt({ name, concept, amount, day, direction }) { state.debts.push(newDebt(ensureFriend(name).id, null, concept, amount, day, direction)); }
+const newDebt = (friend_id, transaction_id, concept, amount, day, direction = 'lent', usd = null) => ({ usd, usd_paid: 0, id: newId(), friend_id, transaction_id, concept, amount, paid_amount: 0, paid_at: null, debt_date: day, direction });
+export function addDebt({ name, concept, amount, day, direction, usd }) { state.debts.push(newDebt(ensureFriend(name).id, null, concept, amount, day, direction, usd || null)); }
 // quien pago este gasto: null = tu. El monto del gasto es solo tu parte y eso es lo que debes
 export function setPayer(t, friend) {
   const old = oweOf(t.id), amount = Math.abs(t.amount);
@@ -138,7 +167,7 @@ export function setPayer(t, friend) {
   if (debtsOf(t.id).length) throw new Error('Si pagó otra persona, tus amigos no te deben a ti. Quita primero lo que te deben.');
   if (old && old.friend_id === friend.id) return syncDebtInfo(t);
   if (old) state.debts = state.debts.filter((d) => d !== old);
-  state.debts.push(newDebt(friend.id, t.id, t.name, amount, txDay(t), 'owe'));
+  state.debts.push(newDebt(friend.id, t.id, t.name, amount, txDay(t), 'owe', usdOf(t)));
 }
 // texto de la columna Amigos: "Jason 15, Aldair 20" (te deben) o "Pagó Jason" (le debes)
 export const payerIn = (text) => String(text || '').trim().match(/^(?:lo\s+)?pag[oó]\s+([^\d,]+)$/iu)?.[1].trim() || null;
@@ -146,6 +175,7 @@ export function syncDebtInfo(t) {
   const o = oweOf(t.id);
   if (o && o.amount !== Math.abs(t.amount)) {
     const done = pending(o) <= 0;
+    o.usd = usdOf(t); o.usd_paid = done && o.usd ? o.usd : 0;
     o.amount = Math.abs(t.amount); o.paid_amount = done ? o.amount : Math.min(o.paid_amount || 0, o.amount);
   }
   if (o) { o.concept = t.name; o.debt_date = txDay(t); }
@@ -156,18 +186,20 @@ export function removeTx(id) {
   state.debts = state.debts.filter((d) => d.transaction_id !== id);
 }
 
-export function payDebt(d, amount = pending(d)) {
+export function payDebt(d, amount = pending(d), day = null) {
+  const before = pending(d);
+  if (d.usd) d.usd_paid = amount >= before ? d.usd : money((d.usd_paid || 0) + (usdLeft(d) * amount) / before);
   d.paid_amount = money(Math.min(d.amount, (d.paid_amount || 0) + amount));
-  d.paid_at = new Date().toISOString();
+  d.paid_at = (day && day !== localDate() ? toDate(day) : new Date()).toISOString();
 }
 // reparte un pago entre lo mas antiguo primero; devuelve lo que sobro
-export function payFriend(friendId, amount, owe = false) {
+export function payFriend(friendId, amount, owe = false, day = null) {
   const open = state.debts.filter((d) => d.friend_id === friendId && isOwe(d) === owe && pending(d) > 0).sort((a, b) => a.debt_date.localeCompare(b.debt_date) || a.id - b.id);
   let left = amount ?? Infinity, used = 0;
   for (const d of open) {
     if (left <= 0) break;
     const x = Math.min(pending(d), left);
-    payDebt(d, x); left = money(left - x); used = money(used + x);
+    payDebt(d, x, day); left = money(left - x); used = money(used + x);
   }
   return used;
 }
@@ -183,11 +215,11 @@ export function applyEntry(p) {
     return `${p.concept} guardado`;
   }
   if (p.kind === 'debt') {
-    for (const s of p.shares) addDebt({ name: s.name, concept: p.concept, amount: s.amount, day });
+    for (const s of p.shares) addDebt({ name: s.name, concept: p.concept, amount: s.amount, day, usd: s.usd });
     return 'Deuda guardada';
   }
   if (p.kind === 'owe') {
-    if (p.loan) addDebt({ name: p.friend, concept: p.concept, amount: p.amount, day, direction: 'owe' });
+    if (p.loan) addDebt({ name: p.friend, concept: p.concept, amount: p.amount, day, direction: 'owe', usd: p.usd });
     else setPayer(makeTx({ name: p.concept, category: p.category, amount: p.amount, type: 'expense', day, usd: p.usd }), ensureFriend(p.friend));
     return `Le debes S/ ${p.amount} a ${friendByName(p.friend).name}`;
   }

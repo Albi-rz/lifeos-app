@@ -87,3 +87,10 @@ test('dolares', () => {
   assert.equal(q('claude $20', null).kind, 'error'); assert.equal(q('taxi 20').usd, undefined); assert.equal(q('compré dólares 350').amount, 350);
   r = q('cena 10 usd entre Jason y Aldo', 3.333); assert.ok(r.shares.reduce((a, s) => a + s.amount, 0) <= r.amount);
 });
+test('dolares por fecha', () => {
+  const o = { today, friends: [{ name: 'Jason' }], rate: 3.6, rateOn: (d) => (d.getDate() === 27 ? 3.4 : 3.6) };
+  assert.equal(parseEntry('claude $20 ayer', o).amount, 68); assert.equal(parseEntry('claude $20', o).amount, 72);
+  assert.equal(parseEntry('le debo 20 dólares a Jason por hotel, ayer', o).amount, 72);
+  assert.deepEqual(parseEntry('Jason me debe 20 dólares', o).shares, [{ name: 'Jason', amount: 72, usd: 20 }]);
+  const r = parseEntry('le pagué 20 dólares a Jason', o); assert.deepEqual([r.kind, r.amount, r.usd], ['mypay', 72, 20]);
+});

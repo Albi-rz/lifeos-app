@@ -104,20 +104,21 @@ const cleanConcept = (s) => s
 const USD = /us\s*\$|\$|\busd\b|\bd[oó]lar(?:es)?(?![\p{L}])/giu;
 // "Claude 20 dolares" si; "compre dolares" es un gasto en soles
 export const isUsd = (text) => new RegExp(USD.source, 'iu').test(text) && !/(compr[eéoó]|compra|cambi[eéoó]|cambio|vend[ií]|venta)\s+(?:de\s+)?(?:\d+\s+)?d[oó]lar/iu.test(text);
-// opts.rate: soles por dolar. Todo sale en soles y p.usd recuerda cuanto fue en dolares
+// opts.rate: soles por dolar ahora; opts.rateOn(fecha): el de otro dia. Todo sale en soles y p.usd recuerda los dolares
 function parseMoney(input, opts) {
   if (!isUsd(String(input || ''))) return parse(input, opts);
   const p = parse(String(input).replace(USD, ' ').replace(/\s+(?=[,;])/g, '').replace(/\s+/g, ' ').replace(/(\d) de (?=\D)/i, '$1 '), opts);
   if (p.kind === 'error') return p;
   if (!opts.rate) return { kind: 'error', message: 'Todavía no tengo el tipo de cambio. Escribe el monto en soles.' };
-  const pen = (n) => (n ? money(n * opts.rate) : n);
+  // lo que queda debiendose vale al cambio de hoy; un gasto ya hecho, al de su fecha
+  const rate = (!['owe', 'debt'].includes(p.kind) && opts.rateOn?.(p.date)) || opts.rate, pen = (n) => (n ? money(n * rate) : n);
   if (p.amount) { p.usd = p.amount; p.amount = pen(p.amount); }
   if (p.other !== undefined) p.other = Math.min(pen(p.other), p.amount);
   if (p.total) p.total = pen(p.total);
-  if (p.shares) p.shares = p.shares.map((s) => ({ ...s, amount: pen(s.amount) }));
+  if (p.shares) p.shares = p.shares.map((s) => ({ ...s, amount: pen(s.amount), ...(p.kind === 'debt' && { usd: s.amount }) }));
   const over = p.shares && p.amount ? money(p.shares.reduce((a, s) => a + s.amount, 0) - p.amount) : 0;
   if (over > 0) p.shares[0].amount = money(p.shares[0].amount - over); // centimos de redondeo
-  p.rate = opts.rate;
+  p.rate = rate;
   return p;
 }
 export function parseEntry(input, opts = {}) {

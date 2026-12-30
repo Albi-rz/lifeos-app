@@ -1,5 +1,5 @@
 // Guarda la app para que abra sin internet. Los datos NO pasan por aqui.
-const CACHE = 'lifeos-v13';
+const CACHE = 'lifeos-v14';
 const FILES = ['./', './index.html', './app.css', './js/app.js', './js/store.js', './js/model.js', './js/parser.js', './js/sheet.js', './js/excel.js', './manifest.json', './logo.svg', './logo-192.png', './logo-512.png', './logo-apple-180.png'];
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))); });
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
