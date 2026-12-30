@@ -55,8 +55,8 @@ function friendChips() {
   const half = typed && !/\d/.test(typed);
   const list = (half ? open.filter((f) => [f.name, ...(f.aliases || [])].some((n) => norm(n).startsWith(typed))) : open).slice(0, 8);
   const pair = M.partnerName(), hasPair = pair && !['shared', 'sharedpay'].includes(parseEntry(v, known()).kind) && !used.length && (!half || norm(pair).startsWith(typed) || 'pareja'.startsWith(typed));
-  const kind = parseEntry(v, known()).kind, canOther = (state.friends.length || pair) && !used.length && !half && ['expense', 'shared', 'error'].includes(kind) && !/pag[oó]|debo|mi parte/i.test(v);
-  if (canOther && ui.payer) return `<div class="chips">${pair ? `<button type="button" class="chip" data-a="pickpayer"><i class="dot" style="background:${PAIR}"></i>Pagó ${esc(pair)}, a medias</button>` : ''}${state.friends.slice(0, 8).map((f) => `<button type="button" class="chip" data-a="pickpayer" data-id="${f.id}"><i class="dot" style="background:${esc(f.color)}"></i>Pagó ${esc(f.name)}</button>`).join('')}<button type="button" class="chip" data-a="otherpaid">Pagué yo</button></div>`;
+  const kind = parseEntry(v, known()).kind, canOther = !used.length && !half && ['expense', 'shared', 'error'].includes(kind) && !/pag[oó]|debo|mi parte/i.test(v);
+  if (canOther && ui.payer) return `<div class="chips">${pair ? `<button type="button" class="chip" data-a="pickpayer"><i class="dot" style="background:${PAIR}"></i>Pagó ${esc(pair)}, a medias</button>` : ''}${state.friends.slice(0, 8).map((f) => `<button type="button" class="chip" data-a="pickpayer" data-id="${f.id}"><i class="dot" style="background:${esc(f.color)}"></i>Pagó ${esc(f.name)}</button>`).join('')}<button type="button" class="chip" data-a="newpayer">Otra persona</button><button type="button" class="chip" data-a="otherpaid">Pagué yo</button></div>`;
   if (/pag[oó]|debo|prest[oó]/i.test(v)) return '';
   const other = canOther ? '<button type="button" class="chip" data-a="otherpaid">Pagó otra persona</button>' : '';
   return list.length || hasPair || other ? `<div class="chips">${hasPair ? `<button type="button" class="chip" data-a="pickpair"><i class="dot" style="background:${PAIR}"></i>${esc(pair)}, a medias</button>` : ''}${list.map((f) => `<button type="button" class="chip" data-a="pick" data-id="${f.id}"><i class="dot" style="background:${esc(f.color)}"></i>${esc(f.name)}</button>`).join('')}${other}</div>` : '';
@@ -178,7 +178,7 @@ function viewPareja() {
   <div class="cols"><div class="stack"><section class="panel hero"><p class="soft">${n > 0 ? `${name} te debe` : n < 0 ? `Le debes a ${name}` : `Tú y ${name}`}</p><div class="fig">${n ? S(Math.abs(n)) : 'A mano'}</div>
     ${mine + theirs ? `<p>En ${monthName(ui.month, false)} gastaron ${S(money(mine + theirs))} juntos. Esto pagó cada uno:</p>${splitBar(mine, theirs ? [{ name: c.other.name, amount: theirs, color: PAIR }] : [])}` : `<p>Sin gastos en pareja en ${monthName(ui.month, false)}.</p>`}
     ${c.open ? `<div class="tools" style="margin-top:12px"><button class="btn" data-a="shared">Agregar gasto</button>${n ? '<button class="btn quiet" data-a="settle">Registrar un pago</button>' : ''}</div>` : ''}</section></div>
-    <section class="panel"><header><h2>Movimientos</h2></header><div class="rows">${list.length ? list.map((e) => `<button class="row" ${c.open ? `data-a="shared" data-id="${e.id}"` : 'disabled'}><i class="dot" style="background:${e.kind === 'payment' ? 'var(--in)' : M.catColor(e.category)};margin:0"></i><span class="grow"><b>${e.kind === 'payment' ? (M.paidByMe(e) ? `Le pagaste a ${name}` : `${name} te pagó`) : esc(e.concept)}</b><span class="small soft">${dayLabel(e.day)}${e.kind === 'payment' ? '' : `, ${M.paidByMe(e) ? 'pagaste tú' : `pagó ${name}`}, tu parte ${S(M.sharedMine(e))}`}</span></span><span class="num">${S(e.amount)}</span></button>`).join('') : '<p class="empty">Lo que agregue cualquiera de los dos aparece aquí.</p>'}</div></section></div>
+    <section class="panel"><header><h2>Movimientos</h2></header><div class="rows">${list.length ? list.map((e) => `<button class="row" ${c.open ? `data-a="shared" data-id="${e.id}"` : 'disabled'}><i class="dot" style="background:${e.kind === 'payment' ? 'var(--in)' : M.catColor(e.category)};margin:0"></i><span class="grow"><b>${e.kind === 'payment' ? (M.paidByMe(e) ? `Le pagaste a ${name}` : `${name} te pagó`) + (e.concept === 'Pago' ? '' : `: ${esc(e.concept.toLowerCase())}`) : esc(e.concept)}</b><span class="small soft">${dayLabel(e.day)}${e.kind === 'payment' ? '' : `, ${M.paidByMe(e) ? 'pagaste tú' : `pagó ${name}`}, tu parte ${S(M.sharedMine(e))}`}</span></span><span class="num">${S(e.amount)}</span></button>`).join('') : '<p class="empty">Lo que agregue cualquiera de los dos aparece aquí.</p>'}</div></section></div>
   <p style="margin-top:20px"><button class="btn danger" data-a="leaveask">Dejar de compartir</button></p>`;
 }
 
@@ -293,6 +293,10 @@ addEventListener('popstate', (e) => {
 dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 const field = (label, name, value = '', attrs = '') => `<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const select = (label, name, opts, value) => `<label class="field">${label}<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
+// opciones a la vista, para tocar en vez de escribir
+const pills = (label, name, opts, value) => `<fieldset class="pills"><legend>${label}</legend>${opts.map(([v, l, c]) => `<label class="pill"><input type="radio" name="${name}" value="${esc(v)}" ${String(v) === String(value) ? 'checked' : ''}><span>${c ? `<i class="dot" style="background:${esc(c)}"></i>` : ''}${esc(l)}</span></label>`).join('')}</fieldset>`;
+const showIf = (id, on, html) => `<div data-when="${id}" ${on ? '' : 'hidden'}>${html}</div>`;
+const WHY = ['Comida', 'Taxi', 'Compras', 'Entradas', 'Servicios', 'Préstamo'];
 const catOpts = (type, cur) => [...new Set([...(type === 'income' ? INCOME_CATS : EXPENSE_CATS), ...(cur ? [cur] : [])])].map((c) => [c, M.catLabel(c)]);
 const form = (title, name, id, body, { del, save = 'Guardar' } = {}) => open(`<h2>${title}</h2><form data-form="${name}" data-id="${id ?? ''}">${body}<div class="actions">${del ? `<button type="button" class="btn danger" data-a="${del}" data-id="${id}">Borrar</button>` : ''}<button type="button" class="btn quiet" data-a="${name === 'join' ? 'nojoin' : 'close'}">${name === 'join' ? 'No, gracias' : 'Cancelar'}</button><button class="btn">${save}</button></div></form>`);
 const TYPE = [['expense', 'Gasto'], ['income', 'Ingreso']];
@@ -300,7 +304,7 @@ const byId = (t, id) => state[t].find((r) => r.id === +id);
 const amountOf = (v) => { const n = parseAmount(v); if (!(n > 0)) throw new Error('Escribe un monto mayor a cero.'); return n; };
 
 const FORMS = {
-  tx(id) { const t = byId('transactions', id); form('Editar movimiento', 'tx', id, `${field('Concepto', 'name', t.name, 'required')}<div class="two">${field('Monto', 'amount', Math.abs(t.amount), 'inputmode="decimal" required')}${field('Fecha', 'day', M.txDay(t), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(t.type, t.category), t.category)}${t.type === 'income' ? '' : `${state.friends.length ? select('Quién pagó', 'payer', [['', 'Yo'], ...state.friends.map((f) => [f.id, f.name])], M.oweOf(t.id)?.friend_id || '') : ''}<div data-if="me" ${M.oweOf(t.id) ? 'hidden' : ''}>${field('Te deben', 'friends', M.oweOf(t.id) ? '' : M.sharesText(t), 'placeholder="Jason 15, Aldair 20"')}</div><p class="small soft" data-if="other" ${M.oweOf(t.id) ? '' : 'hidden'}>En el monto pon solo tu parte: eso es lo que le debes.</p>`}`, { del: 'deltx' }); },
+  tx(id) { const t = byId('transactions', id); form('Editar movimiento', 'tx', id, `${field('Concepto', 'name', t.name, 'required')}<div class="two">${field('Monto', 'amount', Math.abs(t.amount), 'inputmode="decimal" required')}${field('Fecha', 'day', M.txDay(t), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(t.type, t.category), t.category)}${t.type === 'income' ? '' : `${select('Quién pagó', 'payer', [['', 'Yo'], ...state.friends.map((f) => [f.id, f.name]), ['otro', 'Otra persona']], M.oweOf(t.id)?.friend_id || '')}${showIf('payer', false, field('Nombre', 'newname', '', 'maxlength="60" placeholder="Se agrega a tus amigos"'))}<div data-if="me" ${M.oweOf(t.id) ? 'hidden' : ''}>${field('Te deben', 'friends', M.oweOf(t.id) ? '' : M.sharesText(t), 'placeholder="Jason 15, Aldair 20"')}</div><p class="small soft" data-if="other" ${M.oweOf(t.id) ? '' : 'hidden'}>En el monto pon solo tu parte: eso es lo que le debes.</p>`}`, { del: 'deltx' }); },
   rec(id) {
     const r = id ? byId('recurring_transactions', id) : { type: 'expense', frequency: 'monthly', next_date: localDate(), category: 'Servicios' };
     form(id ? 'Editar pago fijo' : 'Nuevo pago fijo', 'rec', id, `${field('Nombre', 'name', r.name || '', 'required placeholder="Alquiler"')}<div class="two">${field('Monto', 'amount', r.amount ? Math.abs(r.amount) : '', 'inputmode="decimal" required')}${select('Tipo', 'type', TYPE, r.type)}</div><div class="two">${select('Se repite', 'frequency', Object.entries(M.FREQ).map(([k, f]) => [k, f.label]), r.frequency)}${field('Próximo pago', 'next', r.next_date || localDate(), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(r.type, r.category), r.category)}${id ? `<label class="check"><input type="checkbox" name="active" ${r.active === false ? '' : 'checked'}><span>Registrarlo solo cuando llegue la fecha</span></label>` : ''}`, { del: id && 'delrec' });
@@ -326,7 +330,14 @@ const FORMS = {
   invite() { const c = M.couple(); form('Invitar a mi pareja', 'invite', '', `<p class="soft">Los dos verán y podrán editar solo los gastos en pareja. Tus gastos, amigos y pagos fijos siguen siendo tuyos.</p>${field('Tu nombre, como lo verá tu pareja', 'name', c?.me.name || '', 'required maxlength="40"')}<div id="inv"></div>`, { save: 'Crear invitación' }); },
   leaveask() { open(`<h2>¿Dejar de compartir?</h2><div class="body"><p>Ya no podrás ver los gastos en pareja y ninguno podrá agregar más. ${esc(M.couple().other.name)} conserva el historial. No se puede deshacer.</p><div class="actions"><button class="btn quiet" data-a="close">Seguir compartiendo</button><button class="btn danger" data-a="leave">Dejar de compartir</button></div></div>`); },
   ipart(id) { const f = byId('friends', id); form(`Le pagué una parte a ${esc(f.name)}`, 'ipart', id, `<p class="soft">Le debes ${S(M.oweTo(f.id))}. Se descuenta de lo más antiguo.</p>${field('Cuánto le pagaste', 'amount', '', 'inputmode="decimal" required')}`); },
-  debt() { form('Anotar una deuda', 'debt', '', `${select('Qué pasó', 'dir', [['lent', 'Me debe'], ['owe', 'Pagó algo por mí'], ['loan', 'Me prestó plata']], 'lent')}${field('Quién', 'name', '', 'required list="names"')}<datalist id="names">${state.friends.map((f) => `<option value="${esc(f.name)}">`).join('')}</datalist><div class="two">${field('Cuánto', 'amount', '', 'inputmode="decimal" required')}${field('Fecha', 'day', localDate(), 'type="date" required')}</div>${field('Por qué', 'concept', '', 'placeholder="Préstamo"')}`); }
+  debt(_, el, pre = {}) {
+    const pair = M.partnerName(), who = [...(pair ? [['pareja', pair, PAIR]] : []), ...[...state.friends].sort((a, b) => a.name.localeCompare(b.name)).map((f) => [f.id, f.name, f.color]), ['otro', 'Otra persona']];
+    const w = pre.who || (who.length === 1 ? 'otro' : ''), y = pre.why ? 'otro' : '';
+    form('Anotar una deuda', 'debt', '', `${pills('Qué pasó', 'dir', [['lent', 'Me debe'], ['owe', 'Pagó o compró algo por mí'], ['loan', 'Me prestó plata']], pre.dir || 'lent')}
+      ${pills('Quién', 'who', who, w)}${showIf('who', w === 'otro', field('Nombre', 'name', '', 'maxlength="60" autocapitalize="words" placeholder="Se agrega a tus amigos"'))}
+      ${pills('Por qué', 'why', [...WHY.map((x) => [x, x]), ['otro', 'Otro']], y)}${showIf('why', y === 'otro', field('Cuéntalo en pocas palabras', 'concept', pre.why || '', 'maxlength="120" placeholder="Regalo de Lucía"'))}
+      <div class="two">${field('Cuánto', 'amount', '', 'inputmode="decimal" required')}${field('Fecha', 'day', pre.day || localDate(), 'type="date" required')}</div>${showIf('owe', pre.dir === 'owe', '<p class="small soft">Pon solo tu parte. Cuenta como gasto tuyo y queda como deuda.</p>')}`);
+  }
 };
 const SUBMIT = {
   quick(f) {
@@ -345,7 +356,7 @@ const SUBMIT = {
       if (!d.payer && d.friends?.trim()) { const p = parseEntry(`x ${amount}, ${d.friends}`, known()); if (p.kind !== 'expense') throw new Error(p.message); shares = p.shares; }
       t.name = d.name.trim(); t.amount = t.type === 'income' ? amount : -amount; t.category = d.category;
       if (d.day !== M.txDay(t)) t.created_at = M.toDate(d.day).toISOString();
-      if (t.type !== 'income') { if (!d.payer) M.setPayer(t, null); M.setShares(t, d.payer && M.oweOf(t.id) ? [] : shares); if (d.payer) M.setPayer(t, byId('friends', d.payer)); }
+      if (t.type !== 'income') { if (!d.payer) M.setPayer(t, null); M.setShares(t, d.payer && M.oweOf(t.id) ? [] : shares); if (d.payer) { if (d.payer === 'otro' && !d.newname.trim()) throw new Error('Escribe quién pagó.'); M.setPayer(t, d.payer === 'otro' ? M.ensureFriend(d.newname) : byId('friends', d.payer)); } }
       M.syncDebtInfo(t);
     }, 'Movimiento guardado');
   },
@@ -415,12 +426,22 @@ const SUBMIT = {
   partial(d, id) { return change(() => { const n = amountOf(d.amount), f = byId('friends', id); if (n > M.owedBy(f.id)) throw new Error(`${f.name} solo te debe ${S(M.owedBy(f.id))}.`); M.payFriend(f.id, n); }, 'Pago guardado'); },
   ipart(d, id) { return change(() => { const n = amountOf(d.amount), f = byId('friends', id); if (n > M.oweTo(f.id)) throw new Error(`A ${f.name} solo le debes ${S(M.oweTo(f.id))}.`); M.payFriend(f.id, n, true); }, 'Pago guardado'); },
   debt(d) {
-    return change(() => {
-      if (!d.name.trim()) throw new Error('Escribe con quién es la deuda.');
-      const amount = amountOf(d.amount), why = d.concept.trim();
-      if (d.dir === 'owe') { const f = M.ensureFriend(d.name); M.setPayer(M.makeTx({ name: why || `Deuda con ${f.name}`, category: M.guessCategory(why), amount, type: 'expense', day: d.day }), f); }
-      else M.addDebt({ name: d.name, concept: why || 'Préstamo', amount, day: d.day, direction: d.dir === 'loan' ? 'owe' : 'lent' });
+    const m = change(() => {
+      if (!d.who) throw new Error('Elige quién.');
+      if (d.who === 'otro' && !d.name.trim()) throw new Error('Escribe el nombre de la persona.');
+      if (d.why === 'otro' && !d.concept.trim()) throw new Error('Cuenta por qué, o elige una opción.');
+      const amount = amountOf(d.amount), why = d.why === 'otro' ? d.concept.trim() : d.why || '';
+      if (d.who === 'pareja') {
+        const c = M.couple(), mine = d.dir === 'lent';
+        M.addShared({ concept: why || 'Préstamo', category: M.guessCategory(why), amount, other: amount, day: d.day, payer: mine ? c.me.user_id : c.other.user_id, kind: d.dir === 'owe' || (mine && why && why !== 'Préstamo') ? 'expense' : 'payment' });
+        return;
+      }
+      const f = d.who === 'otro' ? M.ensureFriend(d.name) : byId('friends', d.who);
+      if (d.dir === 'owe') M.setPayer(M.makeTx({ name: why || `Deuda con ${f.name}`, category: M.guessCategory(why), amount, type: 'expense', day: d.day }), f);
+      else M.addDebt({ name: f.name, concept: why || 'Préstamo', amount, day: d.day, direction: d.dir === 'loan' ? 'owe' : 'lent' });
     }, 'Deuda guardada');
+    if (m) { ui.draft = ''; ui.payer = false; render(); }
+    return m;
   }
 };
 
@@ -463,6 +484,7 @@ const ACT = {
   forgot: () => renderForgot($('[name=email]')?.value.trim()),
   backlogin: () => { ui.auth = 'login'; renderAuth(); },
   pass: () => form('Cambiar contraseña', 'pass', '', passField('Nueva contraseña, mínimo 6 caracteres', 'new-password')),
+  newpayer: () => { const p = parseEntry(ui.draft, known()); FORMS.debt(null, null, { dir: 'owe', who: 'otro', why: p.concept && p.concept !== 'Gasto' ? p.concept : '', day: p.date && localDate(p.date) }); },
   otherpaid: () => { ui.payer = !ui.payer; refreshQuick(); },
   pickpayer: (el) => { ui.payer = false; const base = ui.draft.replace(/[\s,]+(?:en\s+)?pareja\s*$/i, '').replace(/[\s,]+$/, ''); ui.draft = el.dataset.id ? `${base} pagó ${byId('friends', el.dataset.id).name}, mi parte ` : `${base} pagó pareja`; refreshQuick(); },
   pickpair: () => { ui.draft = ui.draft.replace(/[\s,]+[^\d,]*$/, '') + ' pareja'; refreshQuick(); },
@@ -551,6 +573,10 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('input', (e) => {
   if (e.target.name === 'q') { ui.draft = e.target.value; $('#read').innerHTML = quickRead(); }
   if (e.target.dataset.input === 'search') { ui.query = e.target.value; mountSheet($('#sheet'), ui.month, { notify: toast, query: ui.query }); }
+  const showWhen = (id, on) => { const x = e.target.form?.querySelector(`[data-when=${id}]`); if (x) { x.hidden = !on; if (on) x.querySelector('input')?.focus(); } };
+  if (e.target.closest('[data-form=debt]') && ['who', 'why'].includes(e.target.name)) showWhen(e.target.name, e.target.value === 'otro');
+  if (e.target.closest('[data-form=debt]') && e.target.name === 'dir') showWhen('owe', e.target.value === 'owe');
+  if (e.target.name === 'payer' && e.target.closest('[data-form=tx]')) showWhen('payer', e.target.value === 'otro');
   if (e.target.name === 'payer' && e.target.closest('[data-form=tx]')) for (const x of e.target.form.querySelectorAll('[data-if]')) x.hidden = (x.dataset.if === 'me') === !!e.target.value;
   if (e.target.name === 'type' && e.target.closest('[data-form=rec]')) { const c = e.target.form.category; c.innerHTML = catOpts(e.target.value).map(([v, l]) => `<option value="${v}">${l}</option>`).join(''); }
 });

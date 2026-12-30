@@ -216,3 +216,12 @@ button:active { opacity: .75; }
 input::-ms-reveal, input::-ms-clear { display: none; }
 .sheet .owe { color: var(--out); }
 [hidden] { display: none !important; }
+
+.pills { border: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.pills legend { font-weight: 600; font-size: 14px; margin-bottom: 6px; padding: 0; }
+.pill { position: relative; cursor: pointer; }
+.pill input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.pill span { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600; font-size: 15px; }
+.pill input:checked + span { background: var(--brand); color: var(--brand-ink); box-shadow: none; }
+.pill input:checked + span .dot { box-shadow: 0 0 0 2px var(--brand-ink); }
+.pill input:focus-visible + span { outline: 3px solid var(--brand); outline-offset: 2px; }
