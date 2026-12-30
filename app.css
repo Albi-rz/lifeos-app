@@ -225,3 +225,6 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 .pill input:checked + span { background: var(--brand); color: var(--brand-ink); box-shadow: none; }
 .pill input:checked + span .dot { box-shadow: 0 0 0 2px var(--brand-ink); }
 .pill input:focus-visible + span { outline: 3px solid var(--brand); outline-offset: 2px; }
+
+.quote { background: var(--sunk); border-radius: 12px; padding: 12px 14px; }
+.wa { display: grid; place-items: center; text-decoration: none; }
