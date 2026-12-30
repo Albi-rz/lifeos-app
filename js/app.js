@@ -55,8 +55,8 @@ function friendChips() {
   const half = typed && !/\d/.test(typed);
   const list = (half ? open.filter((f) => [f.name, ...(f.aliases || [])].some((n) => norm(n).startsWith(typed))) : open).slice(0, 8);
   const pair = M.partnerName(), hasPair = pair && !['shared', 'sharedpay'].includes(parseEntry(v, known()).kind) && !used.length && (!half || norm(pair).startsWith(typed) || 'pareja'.startsWith(typed));
-  const kind = parseEntry(v, known()).kind, canOther = state.friends.length && !used.length && !half && ['expense', 'error'].includes(kind) && !/pag[oó]|debo|mi parte/i.test(v);
-  if (canOther && ui.payer) return `<div class="chips">${state.friends.slice(0, 8).map((f) => `<button type="button" class="chip" data-a="pickpayer" data-id="${f.id}"><i class="dot" style="background:${esc(f.color)}"></i>Pagó ${esc(f.name)}</button>`).join('')}<button type="button" class="chip" data-a="otherpaid">Pagué yo</button></div>`;
+  const kind = parseEntry(v, known()).kind, canOther = (state.friends.length || pair) && !used.length && !half && ['expense', 'shared', 'error'].includes(kind) && !/pag[oó]|debo|mi parte/i.test(v);
+  if (canOther && ui.payer) return `<div class="chips">${pair ? `<button type="button" class="chip" data-a="pickpayer"><i class="dot" style="background:${PAIR}"></i>Pagó ${esc(pair)}, a medias</button>` : ''}${state.friends.slice(0, 8).map((f) => `<button type="button" class="chip" data-a="pickpayer" data-id="${f.id}"><i class="dot" style="background:${esc(f.color)}"></i>Pagó ${esc(f.name)}</button>`).join('')}<button type="button" class="chip" data-a="otherpaid">Pagué yo</button></div>`;
   if (/pag[oó]|debo|prest[oó]/i.test(v)) return '';
   const other = canOther ? '<button type="button" class="chip" data-a="otherpaid">Pagó otra persona</button>' : '';
   return list.length || hasPair || other ? `<div class="chips">${hasPair ? `<button type="button" class="chip" data-a="pickpair"><i class="dot" style="background:${PAIR}"></i>${esc(pair)}, a medias</button>` : ''}${list.map((f) => `<button type="button" class="chip" data-a="pick" data-id="${f.id}"><i class="dot" style="background:${esc(f.color)}"></i>${esc(f.name)}</button>`).join('')}${other}</div>` : '';
@@ -93,6 +93,8 @@ function viewMes() {
   for (const t of M.monthTx(ui.month)) for (const d of M.debtsOf(t.id)) lentBy[d.friend_id] = (lentBy[d.friend_id] || 0) + d.amount;
   const debtTo = state.friends.map((f) => ({ f, n: M.oweTo(f.id) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
   const owing = state.friends.map((f) => ({ f, n: M.owedBy(f.id) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
+  const pair = M.couple(), bal = pair?.other ? M.balance() : 0;
+  if (bal) { const row = { f: { name: pair.other.name, color: PAIR }, n: Math.abs(bal), v: 'pareja' }; (bal > 0 ? owing : debtTo).push(row); }
   const cats = [...new Set([...Object.keys(s.cats), ...state.budgets.map((b) => b.category)])].map((c) => ({ c, n: s.cats[c] || 0, b: state.budgets.find((b) => b.category === c)?.budget_limit })).sort((a, b) => b.n - a.n);
   const max = Math.max(1, ...cats.map((c) => c.n));
   const last = M.monthTx(ui.month).sort((a, b) => M.txDay(b).localeCompare(M.txDay(a)) || b.id - a.id).slice(0, 6);
@@ -116,8 +118,8 @@ function viewMes() {
     </div>
     <div class="stack">
       <section class="panel"><header><h2>Te deben</h2><span class="fig in">${S(money(owing.reduce((a, x) => a + x.n, 0)))}</span></header>
-        <div class="rows">${owing.length ? owing.map(({ f, n }) => `<button class="row" data-a="go" data-v="amigos">${face(f)}<span class="grow"><b>${esc(f.name)}</b></span><span class="num">${S(n)}</span></button>`).join('') : '<p class="empty">Nadie te debe nada.</p>'}</div></section>
-      ${debtTo.length ? `<section class="panel"><header><h2>Debes</h2><span class="fig out">${S(money(debtTo.reduce((a, x) => a + x.n, 0)))}</span></header><div class="rows">${debtTo.map(({ f, n }) => `<button class="row" data-a="go" data-v="amigos">${face(f)}<span class="grow"><b>${esc(f.name)}</b></span><span class="num">${S(n)}</span></button>`).join('')}</div></section>` : ''}
+        <div class="rows">${owing.length ? owing.map(({ f, n, v }) => `<button class="row" data-a="go" data-v="${v || 'amigos'}">${face(f)}<span class="grow"><b>${esc(f.name)}</b>${v ? '<span class="small soft">En pareja</span>' : ''}</span><span class="num">${S(n)}</span></button>`).join('') : '<p class="empty">Nadie te debe nada.</p>'}</div></section>
+      ${debtTo.length ? `<section class="panel"><header><h2>Debes</h2><span class="fig out">${S(money(debtTo.reduce((a, x) => a + x.n, 0)))}</span></header><div class="rows">${debtTo.map(({ f, n, v }) => `<button class="row" data-a="go" data-v="${v || 'amigos'}">${face(f)}<span class="grow"><b>${esc(f.name)}</b>${v ? '<span class="small soft">En pareja</span>' : ''}</span><span class="num">${S(n)}</span></button>`).join('')}</div></section>` : ''}
       <section class="panel"><header><h2>Próximos pagos</h2><button class="link" data-a="go" data-v="fijos">Ver todos</button></header>
         <div class="rows">${soon.length ? soon.map((r) => `<button class="row" data-a="rec" data-id="${r.id}"><span class="grow"><b>${esc(r.name)}</b><span class="small soft">${capF(inDays(r.next_date))}</span></span><span class="num ${r.type === 'income' ? 'in' : ''}">${S(Math.abs(r.amount))}</span></button>`).join('') : '<p class="empty">Nada en los próximos 30 días.</p>'}</div></section>
       <section class="panel"><header><h2>Lo último</h2><button class="link" data-a="go" data-v="hoja">Abrir la hoja</button></header>
@@ -462,7 +464,7 @@ const ACT = {
   backlogin: () => { ui.auth = 'login'; renderAuth(); },
   pass: () => form('Cambiar contraseña', 'pass', '', passField('Nueva contraseña, mínimo 6 caracteres', 'new-password')),
   otherpaid: () => { ui.payer = !ui.payer; refreshQuick(); },
-  pickpayer: (el) => { ui.payer = false; ui.draft = `${ui.draft.replace(/[\s,]+$/, '')} pagó ${byId('friends', el.dataset.id).name}, mi parte `; refreshQuick(); },
+  pickpayer: (el) => { ui.payer = false; const base = ui.draft.replace(/[\s,]+(?:en\s+)?pareja\s*$/i, '').replace(/[\s,]+$/, ''); ui.draft = el.dataset.id ? `${base} pagó ${byId('friends', el.dataset.id).name}, mi parte ` : `${base} pagó pareja`; refreshQuick(); },
   pickpair: () => { ui.draft = ui.draft.replace(/[\s,]+[^\d,]*$/, '') + ' pareja'; refreshQuick(); },
   delshared: (el) => { dlg.close(); change(() => drop('shared_expenses', el.dataset.id), 'Borrado para los dos'); },
   copy: async (el) => { try { await navigator.clipboard.writeText(el.dataset.t); toast('Enlace copiado'); } catch { toast('No se pudo copiar', 'error'); } },
