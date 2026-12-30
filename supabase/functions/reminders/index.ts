@@ -30,8 +30,29 @@ async function send(chat_id: number, text: string, view: string) {
   } catch (e) { console.error('Telegram no responde', (e as Error).name); return false; }
 }
 
+// tipo de cambio del dia: una fuente y, si falla, la de respaldo
+async function refreshRate(today: string) {
+  const sources: [string, (j: any) => number][] = [
+    ['https://open.er-api.com/v6/latest/USD', (j) => j.rates?.PEN],
+    ['https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.min.json', (j) => j.usd?.pen]
+  ];
+  for (const [url, pick] of sources) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      const n = Number(pick(await r.json()));
+      if (!r.ok || !(n > 2 && n < 8)) throw new Error('respuesta rara');
+      must(await db.from('fx_rates').upsert({ day: today, usd_pen: Math.round(n * 10000) / 10000 }).select('day'));
+      return n;
+    } catch (e) { console.error('Cambio', new URL(url).host, (e as Error).message); }
+  }
+  return null;
+}
+const rateOf = async (day: string) => Number(must(await db.rpc('usd_rate', { p_day: day }))) || null;
+// deja los pagos en soles y recuerda los dolares para mostrarlos
+const inSoles = (rows: any[], rate: number | null) => rows.map((r) => (r.currency === 'USD' ? { ...r, usd: Math.abs(r.amount), amount: rate ? money(Math.abs(r.amount) * rate) : 0 } : r));
+
 function billsText(rows: any[], title: string, withDate = false) {
-  const line = (r: any) => `${r.name}: ${S(Math.abs(r.amount))}${withDate ? ` (${r.next_date.slice(8)}/${r.next_date.slice(5, 7)})` : ''}`;
+  const line = (r: any) => `${r.name}: ${r.usd ? `US$ ${r.usd}${r.amount ? `, unos ${S(r.amount)}` : ''}` : S(Math.abs(r.amount))}${withDate ? ` (${r.next_date.slice(8)}/${r.next_date.slice(5, 7)})` : ''}`;
   const out = rows.filter((r) => r.type !== 'income'), inc = rows.filter((r) => r.type === 'income');
   const parts: string[] = [];
   if (out.length) parts.push(`${title} pagar:\n${out.map(line).join('\n')}${out.length > 1 ? `\nTotal: ${S(out.reduce((a, r) => a + Math.abs(r.amount), 0))}` : ''}`);
@@ -79,7 +100,9 @@ async function closeText(user_id: string, month: string, partial = false) {
 
 async function daily(today: string, dry: boolean) {
   const links = await all(() => db.from('telegram_links').select('*').order('chat_id'));
-  const done = { cuentas: links.length, pagos: 0, cierres: 0, fallos: 0 };
+  const done = { cuentas: links.length, pagos: 0, cierres: 0, limites: 0, fallos: 0 };
+  if (!dry) await refreshRate(today);
+  const rate = await rateOf(today);
   // reserva el envio del dia; si Telegram falla lo suelta para el segundo intento
   const deliver = async (l: any, col: 'bills_sent' | 'close_sent', text: string, view: string) => {
     const got = must(await db.from('telegram_links').update({ [col]: today }).eq('chat_id', l.chat_id).or(`${col}.is.null,${col}.lt.${today}`).select('chat_id')) as any[];
@@ -93,12 +116,18 @@ async function daily(today: string, dry: boolean) {
     try {
       if (!dry) must(await db.rpc('generate_recurring', { p_today: today, p_user: l.user_id }));
       if (l.remind_bills) {
-        const rows = must(await db.from('recurring_transactions').select('name,amount,type,next_date').eq('user_id', l.user_id).not('active', 'is', false).eq('next_date', addDays(today, 1)).order('name')) as any[];
-        if (rows.length && (dry || await deliver(l, 'bills_sent', billsText(rows, 'Mañana te toca'), 'fijos'))) done.pagos++;
+        const rows = must(await db.from('recurring_transactions').select('name,amount,type,next_date,currency').eq('user_id', l.user_id).not('active', 'is', false).eq('next_date', addDays(today, 1)).order('name')) as any[];
+        if (rows.length && (dry || await deliver(l, 'bills_sent', billsText(inSoles(rows, rate), 'Mañana te toca'), 'fijos'))) done.pagos++;
       }
       if (l.remind_close && today.endsWith('-01')) {
         const text = await closeText(l.user_id, addMonths(today.slice(0, 7), -1));
         if (text && (dry || await deliver(l, 'close_sent', text, 'amigos'))) done.cierres++;
+      }
+      if (l.remind_budget && !dry) for (const a of must(await db.rpc('claim_budget_alerts', { p_user: l.user_id, p_day: today })) as any[] ?? []) {
+        const cat = a.category === 'Educacion' ? 'Educación' : a.category, sp = Number(a.spent), top = Number(a.budget);
+        const text = a.level === 100 ? `Llegaste a tu límite de ${cat}: ${S(sp)} de ${S(top)}.` : `Ojo, ${cat} va en ${Math.round((sp / top) * 100)}% de tu límite. Te quedan ${S(top - sp)} este mes.`;
+        if (await send(l.chat_id, text, 'mes')) done.limites++;
+        else { await db.from('budget_alerts').delete().eq('user_id', l.user_id).eq('month', `${today.slice(0, 7)}-01`).eq('category', a.category).eq('level', a.level); done.fallos++; }
       }
     } catch (e) { console.error(e); done.fallos++; }
   }
@@ -112,8 +141,8 @@ async function sample(req: Request) {
   const link = must(await db.from('telegram_links').select('chat_id').eq('user_id', user.id).maybeSingle()) as any;
   if (!link) return json({ error: 'Primero conecta Telegram.' }, 400);
   const today = limaToday();
-  const rows = must(await db.from('recurring_transactions').select('name,amount,type,next_date').eq('user_id', user.id).not('active', 'is', false).gte('next_date', today).lte('next_date', addDays(today, 30)).order('next_date')) as any[];
-  const text = ['Prueba de avisos', rows.length ? billsText(rows, 'En los próximos 30 días te toca', true) : 'No tienes pagos fijos en los próximos 30 días.', await closeText(user.id, today.slice(0, 7), true)].filter(Boolean).join('\n\n');
+  const rows = must(await db.from('recurring_transactions').select('name,amount,type,next_date,currency').eq('user_id', user.id).not('active', 'is', false).gte('next_date', today).lte('next_date', addDays(today, 30)).order('next_date')) as any[];
+  const text = ['Prueba de avisos', rows.length ? billsText(inSoles(rows, await rateOf(today)), 'En los próximos 30 días te toca', true) : 'No tienes pagos fijos en los próximos 30 días.', await closeText(user.id, today.slice(0, 7), true)].filter(Boolean).join('\n\n');
   return await send(link.chat_id, text, 'mes') ? json({ ok: true }) : json({ error: 'Telegram no respondió. Inténtalo otra vez.' }, 502);
 }
 
@@ -124,7 +153,8 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     if (body.action === 'test') return await sample(req);
     const key = req.headers.get('x-cron-key');
-    if (body.action !== 'daily' || !key || !must(await db.rpc('check_cron_key', { p_key: key }))) return json({ error: 'No autorizado' }, 401);
+    if (!['daily', 'rate'].includes(body.action) || !key || !must(await db.rpc('check_cron_key', { p_key: key }))) return json({ error: 'No autorizado' }, 401);
+    if (body.action === 'rate') return json({ cambio: await refreshRate(limaToday()) });
     return json(await daily(limaToday(), body.dry === true));
   } catch (e) { console.error(e); return json({ error: 'No se pudo enviar. Inténtalo de nuevo.' }, 500); }
 });

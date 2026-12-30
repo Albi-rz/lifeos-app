@@ -20,6 +20,9 @@ export const toDate = (s) => { const [y, m, d] = s.split('-').map(Number); retur
 export const txDay = (t) => localDate(new Date(t.created_at));
 export const inMonth = (day, month) => day.slice(0, 7) === month;
 export const monthTx = (month) => state.transactions.filter((t) => inMonth(txDay(t), month));
+// soles por dolar mas reciente (null si aun no hay)
+export const rate = () => state.fx_rates.reduce((a, r) => (!a || r.day > a.day ? r : a), null)?.usd_pen || null;
+export const recPen = (r) => (r.currency === 'USD' ? money(Math.abs(r.amount) * (rate() || 0)) : Math.abs(r.amount));
 export const isOwe = (d) => d.direction === 'owe'; // lo debes tu; lo demas te lo deben
 export const debtsOf = (txId) => state.debts.filter((d) => d.transaction_id === txId && !isOwe(d));
 export const oweOf = (txId) => state.debts.find((d) => d.transaction_id === txId && isOwe(d));
@@ -99,7 +102,7 @@ export function mergeFriends(from, to) {
   state.friends = state.friends.filter((f) => f !== from);
 }
 
-export function makeTx({ name, category, amount, type, day, recurring_id }) {
+export function makeTx({ name, category, amount, type, day, recurring_id, usd }) {
   const today = localDate();
   const at = day && day !== today ? toDate(day) : new Date();
   const t = {
@@ -107,6 +110,7 @@ export function makeTx({ name, category, amount, type, day, recurring_id }) {
     icon: type === 'income' ? '💰' : '💳', iconbg: type === 'income' ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)', created_at: at.toISOString()
   };
   if (recurring_id) t.recurring_id = recurring_id;
+  if (usd) t.usd = usd;
   state.transactions.push(t);
   return t;
 }
@@ -174,7 +178,7 @@ export const owedBy = (friendId) => money(state.debts.filter((d) => d.friend_id 
 export function applyEntry(p) {
   const day = localDate(p.date);
   if (p.kind === 'expense' || p.kind === 'income') {
-    const t = makeTx({ name: p.concept, category: p.category, amount: p.amount, type: p.kind, day });
+    const t = makeTx({ name: p.concept, category: p.category, amount: p.amount, type: p.kind, day, usd: p.usd });
     if (p.shares?.length) setShares(t, p.shares);
     return `${p.concept} guardado`;
   }
@@ -184,7 +188,7 @@ export function applyEntry(p) {
   }
   if (p.kind === 'owe') {
     if (p.loan) addDebt({ name: p.friend, concept: p.concept, amount: p.amount, day, direction: 'owe' });
-    else setPayer(makeTx({ name: p.concept, category: p.category, amount: p.amount, type: 'expense', day }), ensureFriend(p.friend));
+    else setPayer(makeTx({ name: p.concept, category: p.category, amount: p.amount, type: 'expense', day, usd: p.usd }), ensureFriend(p.friend));
     return `Le debes S/ ${p.amount} a ${friendByName(p.friend).name}`;
   }
   if (p.kind === 'mypay') {

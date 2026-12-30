@@ -101,8 +101,27 @@ const cleanConcept = (s) => s
  * friends: tus amigos registrados ({ name, aliases }).
  * Si un nombre no existe pero se parece a otro, sale en 'doubts'; si es nuevo del todo, en 'news'.
  */
+const USD = /us\s*\$|\$|\busd\b|\bd[oó]lar(?:es)?(?![\p{L}])/giu;
+// "Claude 20 dolares" si; "compre dolares" es un gasto en soles
+export const isUsd = (text) => new RegExp(USD.source, 'iu').test(text) && !/(compr[eéoó]|compra|cambi[eéoó]|cambio|vend[ií]|venta)\s+(?:de\s+)?(?:\d+\s+)?d[oó]lar/iu.test(text);
+// opts.rate: soles por dolar. Todo sale en soles y p.usd recuerda cuanto fue en dolares
+function parseMoney(input, opts) {
+  if (!isUsd(String(input || ''))) return parse(input, opts);
+  const p = parse(String(input).replace(USD, ' ').replace(/\s+(?=[,;])/g, '').replace(/\s+/g, ' ').replace(/(\d) de (?=\D)/i, '$1 '), opts);
+  if (p.kind === 'error') return p;
+  if (!opts.rate) return { kind: 'error', message: 'Todavía no tengo el tipo de cambio. Escribe el monto en soles.' };
+  const pen = (n) => (n ? money(n * opts.rate) : n);
+  if (p.amount) { p.usd = p.amount; p.amount = pen(p.amount); }
+  if (p.other !== undefined) p.other = Math.min(pen(p.other), p.amount);
+  if (p.total) p.total = pen(p.total);
+  if (p.shares) p.shares = p.shares.map((s) => ({ ...s, amount: pen(s.amount) }));
+  const over = p.shares && p.amount ? money(p.shares.reduce((a, s) => a + s.amount, 0) - p.amount) : 0;
+  if (over > 0) p.shares[0].amount = money(p.shares[0].amount - over); // centimos de redondeo
+  p.rate = opts.rate;
+  return p;
+}
 export function parseEntry(input, opts = {}) {
-  const p = parse(input, opts), friends = opts.friends || [];
+  const p = parseMoney(input, opts), friends = opts.friends || [];
   const used = p.friend ? [p.friend] : (p.shares || []).map((s) => s.name);
   p.doubts = []; p.news = [];
   for (const name of used) {

@@ -6,6 +6,7 @@ import { mountSheet, isEditing, startNewRow, undo as undoSheet, pasteRows } from
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const S = (n) => `${n < 0 ? '−' : ''}S/ ${Math.abs(n).toLocaleString('es-PE', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`;
+const D = (n) => `US$ ${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 const dayLabel = (s) => { const t = localDate(); if (s === t) return 'Hoy'; const y = new Date(); y.setDate(y.getDate() - 1); if (s === localDate(y)) return 'Ayer'; return M.toDate(s).toLocaleDateString('es-PE', { day: 'numeric', month: 'short', ...(s.slice(0, 4) !== t.slice(0, 4) && { year: 'numeric' }) }); };
 const monthName = (m, year = true) => { const s = M.toDate(m + '-01').toLocaleDateString('es-PE', { month: 'long' }).toLowerCase(); return year ? `${s} ${m.slice(0, 4)}` : s; };
 const capF = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -19,18 +20,28 @@ const ICON = {
 };
 const NAV = [['mes', 'Mes'], ['hoja', 'Hoja'], ['amigos', 'Amigos'], ['fijos', 'Fijos'], ['habitos', 'Hábitos']];
 
-const known = () => ({ friends: state.friends, partner: M.partnerName() });
+const known = () => ({ friends: state.friends, partner: M.partnerName(), rate: M.rate() });
 let toastT;
 function toast(msg, kind, undo) {
   const el = $('#toast');
   el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button">Deshacer</button>' : ''}`;
   if (undo) $('button', el).onclick = () => { undo(); toast('Deshecho'); };
   el.className = 'show'; clearTimeout(toastT);
-  toastT = setTimeout(() => { el.className = ''; }, undo || kind === 'error' ? 6000 : 2600);
+  toastT = setTimeout(() => { el.className = ''; }, kind === 'warn' ? 9000 : undo || kind === 'error' ? 6000 : 2600);
+}
+function limits() {
+  const s = M.monthSummary(localDate().slice(0, 7));
+  return state.budgets.filter((b) => b.budget_limit > 0).map((b) => { const n = money(s.cats[b.category] || 0), p = n / b.budget_limit; return { c: b.category, n, b: b.budget_limit, level: p >= 1 ? 100 : p >= 0.8 ? 80 : 0 }; });
 }
 function change(fn, msg) {
   const keep = structuredClone(Object.fromEntries(['friends', 'debts', 'transactions', 'recurring_transactions', 'budgets', 'savings_goals', 'shared_expenses'].map((k) => [k, state[k]])));
-  try { const m = mutate(fn); if (msg !== null) toast(msg || m.result, 'ok', m.undo); return m; } catch (e) { Object.assign(state, keep); toast(e.message, 'error'); return null; }
+  const before = limits();
+  try {
+    const m = mutate(fn), hit = limits().find((x) => x.level > (before.find((y) => y.c === x.c)?.level || 0));
+    const warn = hit ? (hit.level === 100 ? `Pasaste tu límite de ${M.catLabel(hit.c)}: ${S(hit.n)} de ${S(hit.b)}` : `Ojo, ${M.catLabel(hit.c)} va en ${Math.round((hit.n / hit.b) * 100)}% de tu límite. Te quedan ${S(money(hit.b - hit.n))}`) : '';
+    if (msg !== null) toast(warn ? `${msg || m.result}. ${warn}.` : msg || m.result, warn ? 'warn' : 'ok', m.undo);
+    return m;
+  } catch (e) { Object.assign(state, keep); toast(e.message, 'error'); return null; }
 }
 
 /* ---------- vistas ---------- */
@@ -65,7 +76,7 @@ function notes(p) {
   return p.doubts.map((d) => `<div class="doubt"><span>¿"${esc(d.name)}" es ${esc(d.like.name)}?</span><button type="button" class="btn sm" data-a="same" data-n="${esc(d.name)}" data-id="${d.like.id}">Sí, es ${esc(d.like.name)}</button><button type="button" class="btn quiet sm" data-a="other" data-n="${esc(d.name)}">Es otra persona</button></div>`).join('')
     + (p.news.length && !['payment', 'mypay'].includes(p.kind) ? `<div class="read">Se agregará a tus amigos: ${esc(p.news.join(', '))}.</div>` : '');
 }
-const quickRead = () => { const v = ui.draft.trim() && parseEntry(ui.draft, known()); return readEntry() + (v ? notes(v) : '') + friendChips(); };
+const quickRead = () => { const v = ui.draft.trim() && parseEntry(ui.draft, known()); return readEntry() + (v?.usd ? `<div class="read">${D(v.usd)} son ${S(v.amount)} con el cambio de hoy, ${v.rate.toFixed(2)}.</div>` : '') + (v ? notes(v) : '') + friendChips(); };
 function readEntry() {
   const v = ui.draft;
   if (!v.trim()) return `<div class="read">¿Pagó otro? Escribe "cena 60 pagó Jason, mi parte 20". También entiende "taxi 12 ayer" o "le pagué 20 a Jason".</div>`;
@@ -121,9 +132,9 @@ function viewMes() {
         <div class="rows">${owing.length ? owing.map(({ f, n, v }) => `<button class="row" data-a="go" data-v="${v || 'amigos'}">${face(f)}<span class="grow"><b>${esc(f.name)}</b>${v ? '<span class="small soft">En pareja</span>' : ''}</span><span class="num">${S(n)}</span></button>`).join('') : '<p class="empty">Nadie te debe nada.</p>'}</div></section>
       ${debtTo.length ? `<section class="panel"><header><h2>Debes</h2><span class="fig out">${S(money(debtTo.reduce((a, x) => a + x.n, 0)))}</span></header><div class="rows">${debtTo.map(({ f, n, v }) => `<button class="row" data-a="go" data-v="${v || 'amigos'}">${face(f)}<span class="grow"><b>${esc(f.name)}</b>${v ? '<span class="small soft">En pareja</span>' : ''}</span><span class="num">${S(n)}</span></button>`).join('')}</div></section>` : ''}
       <section class="panel"><header><h2>Próximos pagos</h2><button class="link" data-a="go" data-v="fijos">Ver todos</button></header>
-        <div class="rows">${soon.length ? soon.map((r) => `<button class="row" data-a="rec" data-id="${r.id}"><span class="grow"><b>${esc(r.name)}</b><span class="small soft">${capF(inDays(r.next_date))}</span></span><span class="num ${r.type === 'income' ? 'in' : ''}">${S(Math.abs(r.amount))}</span></button>`).join('') : '<p class="empty">Nada en los próximos 30 días.</p>'}</div></section>
+        <div class="rows">${soon.length ? soon.map((r) => `<button class="row" data-a="rec" data-id="${r.id}"><span class="grow"><b>${esc(r.name)}</b><span class="small soft">${capF(inDays(r.next_date))}${r.currency === 'USD' ? `, ${D(Math.abs(r.amount))}` : ''}</span></span><span class="num ${r.type === 'income' ? 'in' : ''}">${recS(r)}</span></button>`).join('') : '<p class="empty">Nada en los próximos 30 días.</p>'}</div></section>
       <section class="panel"><header><h2>Lo último</h2><button class="link" data-a="go" data-v="hoja">Abrir la hoja</button></header>
-        <div class="rows">${last.length ? last.map((t) => `<button class="row" data-a="tx" data-id="${t.id}"><i class="dot" style="background:${M.catColor(t.category)};margin:0"></i><span class="grow"><b>${esc(t.name)}</b><span class="small soft">${dayLabel(M.txDay(t))}${M.oweOf(t.id) ? `, pagó ${esc(M.friendById(M.oweOf(t.id).friend_id)?.name)}` : M.lent(t) ? `, tu parte ${S(M.mine(t))}` : ''}</span></span><span class="num ${t.type === 'income' ? 'in' : ''}">${S(Math.abs(t.amount))}</span></button>`).join('') : '<p class="empty">Sin movimientos en este mes.</p>'}</div></section>
+        <div class="rows">${last.length ? last.map((t) => `<button class="row" data-a="tx" data-id="${t.id}"><i class="dot" style="background:${M.catColor(t.category)};margin:0"></i><span class="grow"><b>${esc(t.name)}</b><span class="small soft">${dayLabel(M.txDay(t))}${t.usd ? `, ${D(t.usd)}` : ''}${M.oweOf(t.id) ? `, pagó ${esc(M.friendById(M.oweOf(t.id).friend_id)?.name)}` : M.lent(t) ? `, tu parte ${S(M.mine(t))}` : ''}</span></span><span class="num ${t.type === 'income' ? 'in' : ''}">${S(Math.abs(t.amount))}</span></button>`).join('') : '<p class="empty">Sin movimientos en este mes.</p>'}</div></section>
     </div>
   </div>`;
 }
@@ -136,7 +147,7 @@ const viewHoja = () => `
   <div class="top"><h1>Hoja</h1>${monthNav()}</div>
   <div class="sheetbar"><input class="search" type="search" placeholder="Buscar en este mes" aria-label="Buscar en este mes" value="${esc(ui.query)}" data-input="search">
     <div class="bar"><button class="btn sm" data-a="newrow">Nueva fila</button><button class="btn quiet sm" data-a="sheetundo">Deshacer</button>
-    <span class="push tools"><button class="btn quiet sm" data-a="import">Importar CSV</button><button class="btn quiet sm" data-a="export">Descargar mes</button></span></div><input type="file" id="csv" accept=".csv,text/csv" hidden></div>
+    <span class="push tools"><button class="btn quiet sm" data-a="import">Importar CSV</button><button class="btn quiet sm" data-a="export">Descargar Excel</button></span></div><input type="file" id="csv" accept=".csv,text/csv" hidden></div>
   <div id="sheet"></div>
   <p class="hint">Escribe directo en cualquier celda. Enter baja, Tab avanza, y puedes copiar filas de Excel y pegarlas aquí. Una fila se guarda cuando tiene concepto y monto; mientras tanto queda en amarillo.</p>`;
 
@@ -182,14 +193,15 @@ function viewPareja() {
   <p style="margin-top:20px"><button class="btn danger" data-a="leaveask">Dejar de compartir</button></p>`;
 }
 
+const recS = (r) => (r.currency === 'USD' && !M.rate() ? D(Math.abs(r.amount)) : S(M.recPen(r)));
 function viewFijos() {
   const act = state.recurring_transactions.filter((r) => r.active !== false);
-  const per = (type) => money(act.filter((r) => r.type === type).reduce((a, r) => a + Math.abs(r.amount) * M.FREQ[r.frequency || 'monthly'].perMonth, 0));
+  const per = (type) => money(act.filter((r) => r.type === type).reduce((a, r) => a + M.recPen(r) * M.FREQ[r.frequency || 'monthly'].perMonth, 0));
   const out = per('expense'), inc = per('income');
   const list = [...state.recurring_transactions].sort((a, b) => (a.active === false) - (b.active === false) || String(a.next_date).localeCompare(String(b.next_date)));
   return `<div class="top"><h1>Pagos fijos</h1><button class="btn" data-a="rec">Agregar</button></div>
   ${act.length ? `<p class="close-line">${out ? `Tus fijos te cuestan ${S(out)} al mes en promedio${inc ? ` y te entran ${S(inc)}` : ''}.` : `Te entran ${S(inc)} fijos al mes en promedio.`}</p>` : ''}
-  <section class="panel"><div class="rows">${list.length ? list.map((r) => `<button class="row" data-a="rec" data-id="${r.id}" ${r.active === false ? 'style="opacity:.6"' : ''}><i class="dot" style="background:${M.catColor(r.category)};margin:0"></i><span class="grow"><b>${esc(r.name)}</b><span class="small soft">${capF(M.FREQ[r.frequency || 'monthly'].every)}, ${r.active === false ? 'en pausa' : `toca ${inDays(r.next_date || localDate())}`}</span></span><span class="num ${r.type === 'income' ? 'in' : ''}">${S(Math.abs(r.amount))}</span></button>`).join('') : '<p class="empty">Agrega tu alquiler, Netflix o el seguro. Cuando llegue la fecha se registran solos.</p>'}</div></section>`;
+  <section class="panel"><div class="rows">${list.length ? list.map((r) => `<button class="row" data-a="rec" data-id="${r.id}" ${r.active === false ? 'style="opacity:.6"' : ''}><i class="dot" style="background:${M.catColor(r.category)};margin:0"></i><span class="grow"><b>${esc(r.name)}</b><span class="small soft">${r.currency === 'USD' ? `${D(Math.abs(r.amount))}, ${M.FREQ[r.frequency || 'monthly'].every}` : capF(M.FREQ[r.frequency || 'monthly'].every)}, ${r.active === false ? 'en pausa' : `toca ${inDays(r.next_date || localDate())}`}</span></span><span class="num ${r.type === 'income' ? 'in' : ''}">${recS(r)}</span></button>`).join('') : '<p class="empty">Agrega tu alquiler, Netflix o el seguro. Cuando llegue la fecha se registran solos.</p>'}</div></section>`;
 }
 
 const XP = 100;
@@ -303,11 +315,12 @@ const TYPE = [['expense', 'Gasto'], ['income', 'Ingreso']];
 const byId = (t, id) => state[t].find((r) => r.id === +id);
 const amountOf = (v) => { const n = parseAmount(v); if (!(n > 0)) throw new Error('Escribe un monto mayor a cero.'); return n; };
 
+const fxHint = (v, cur) => { if (cur !== 'USD') return ''; const n = parseAmount(v || ''); if (!M.rate()) return 'Se pasará a soles cuando tenga el tipo de cambio.'; return `${n > 0 ? `Hoy serían ${S(money(n * M.rate()))}. ` : ''}Se pasa a soles solo, con el cambio del día en que toca. <a class="link" target="_blank" rel="noopener" href="https://www.exchangerate-api.com">Fuente del cambio</a>`; };
 const FORMS = {
-  tx(id) { const t = byId('transactions', id); form('Editar movimiento', 'tx', id, `${field('Concepto', 'name', t.name, 'required')}<div class="two">${field('Monto', 'amount', Math.abs(t.amount), 'inputmode="decimal" required')}${field('Fecha', 'day', M.txDay(t), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(t.type, t.category), t.category)}${t.type === 'income' ? '' : `${select('Quién pagó', 'payer', [['', 'Yo'], ...state.friends.map((f) => [f.id, f.name]), ['otro', 'Otra persona']], M.oweOf(t.id)?.friend_id || '')}${showIf('payer', false, field('Nombre', 'newname', '', 'maxlength="60" placeholder="Se agrega a tus amigos"'))}<div data-if="me" ${M.oweOf(t.id) ? 'hidden' : ''}>${field('Te deben', 'friends', M.oweOf(t.id) ? '' : M.sharesText(t), 'placeholder="Jason 15, Aldair 20"')}</div><p class="small soft" data-if="other" ${M.oweOf(t.id) ? '' : 'hidden'}>En el monto pon solo tu parte: eso es lo que le debes.</p>`}`, { del: 'deltx' }); },
+  tx(id) { const t = byId('transactions', id); form('Editar movimiento', 'tx', id, `${field('Concepto', 'name', t.name, 'required')}<div class="two">${field(t.usd ? 'Monto en soles' : 'Monto', 'amount', Math.abs(t.amount), 'inputmode="decimal" required')}${field('Fecha', 'day', M.txDay(t), 'type="date" required')}</div>${t.usd ? `<p class="small soft">Fueron ${D(t.usd)}. Si tu banco te cobró otro monto en soles, corrígelo aquí.</p>` : ''}${select('Categoría', 'category', catOpts(t.type, t.category), t.category)}${t.type === 'income' ? '' : `${select('Quién pagó', 'payer', [['', 'Yo'], ...state.friends.map((f) => [f.id, f.name]), ['otro', 'Otra persona']], M.oweOf(t.id)?.friend_id || '')}${showIf('payer', false, field('Nombre', 'newname', '', 'maxlength="60" placeholder="Se agrega a tus amigos"'))}<div data-if="me" ${M.oweOf(t.id) ? 'hidden' : ''}>${field('Te deben', 'friends', M.oweOf(t.id) ? '' : M.sharesText(t), 'placeholder="Jason 15, Aldair 20"')}</div><p class="small soft" data-if="other" ${M.oweOf(t.id) ? '' : 'hidden'}>En el monto pon solo tu parte: eso es lo que le debes.</p>`}`, { del: 'deltx' }); },
   rec(id) {
     const r = id ? byId('recurring_transactions', id) : { type: 'expense', frequency: 'monthly', next_date: localDate(), category: 'Servicios' };
-    form(id ? 'Editar pago fijo' : 'Nuevo pago fijo', 'rec', id, `${field('Nombre', 'name', r.name || '', 'required placeholder="Alquiler"')}<div class="two">${field('Monto', 'amount', r.amount ? Math.abs(r.amount) : '', 'inputmode="decimal" required')}${select('Tipo', 'type', TYPE, r.type)}</div><div class="two">${select('Se repite', 'frequency', Object.entries(M.FREQ).map(([k, f]) => [k, f.label]), r.frequency)}${field('Próximo pago', 'next', r.next_date || localDate(), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(r.type, r.category), r.category)}${id ? `<label class="check"><input type="checkbox" name="active" ${r.active === false ? '' : 'checked'}><span>Registrarlo solo cuando llegue la fecha</span></label>` : ''}`, { del: id && 'delrec' });
+    form(id ? 'Editar pago fijo' : 'Nuevo pago fijo', 'rec', id, `${field('Nombre', 'name', r.name || '', 'required placeholder="Alquiler"')}<div class="two">${field('Monto', 'amount', r.amount ? Math.abs(r.amount) : '', 'inputmode="decimal" required')}${select('Moneda', 'currency', [['PEN', 'Soles'], ['USD', 'Dólares']], r.currency || 'PEN')}</div><p class="small soft" id="fx">${fxHint(r.amount, r.currency)}</p>${select('Tipo', 'type', TYPE, r.type)}<div class="two">${select('Se repite', 'frequency', Object.entries(M.FREQ).map(([k, f]) => [k, f.label]), r.frequency)}${field('Próximo pago', 'next', r.next_date || localDate(), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(r.type, r.category), r.category)}${id ? `<label class="check"><input type="checkbox" name="active" ${r.active === false ? '' : 'checked'}><span>Registrarlo solo cuando llegue la fecha</span></label>` : ''}`, { del: id && 'delrec' });
   },
   budget(_, el) {
     const c = el.dataset.c, b = state.budgets.find((x) => x.category === c);
@@ -367,7 +380,7 @@ const SUBMIT = {
       let r = id && byId('recurring_transactions', id);
       if (!r) { r = { id: newId(), active: true }; state.recurring_transactions.push(r); }
       if (r.next_date !== d.next || r.frequency !== d.frequency) r.start_date = d.next;
-      Object.assign(r, { name: d.name.trim(), amount, type: d.type, category: d.category, frequency: d.frequency, next_date: d.next, day_of_month: +d.next.slice(8) });
+      Object.assign(r, { name: d.name.trim(), amount, type: d.type, currency: d.currency, category: d.category, frequency: d.frequency, next_date: d.next, day_of_month: +d.next.slice(8) });
       if (id) r.active = !!d.active;
     }, 'Pago fijo guardado');
     if (m) load(); // si ya tocaba, se registra ahora
@@ -526,12 +539,12 @@ const ACT = {
   other: (el) => { change(() => M.addFriend(el.dataset.n), `${el.dataset.n} agregado a tus amigos`); refreshQuick(); },
   phoneoff: async () => { const { error } = await sb.from('user_phones').delete().eq('user_id', state.user.id); toast(error ? 'No se pudo quitar' : 'Celular quitado', error && 'error'); settings(); },
   import: () => $('#csv').click(),
-  export: () => {
-    const q = (s) => { s = String(s); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
-    const rows = M.monthTx(ui.month).sort((a, b) => M.txDay(a).localeCompare(M.txDay(b)));
-    if (!rows.length) return toast('Este mes no tiene movimientos', 'error');
-    const csv = ['Fecha,Concepto,Categoria,Tipo,Monto,Amigos,Tu parte', ...rows.map((t) => [M.txDay(t), q(t.name), q(t.category), t.type === 'income' ? 'Ingreso' : 'Gasto', Math.abs(t.amount), q(M.sharesText(t)), t.type === 'income' ? '' : M.mine(t)].join(','))].join('\n');
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })); a.download = `gastos-${ui.month}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  export: async (el) => {
+    if (!M.monthTx(ui.month).length && !M.sharedMonth(ui.month).length) return toast('Este mes no tiene movimientos', 'error');
+    el.disabled = true; el.textContent = 'Preparando…';
+    try { const { downloadMonth } = await import('./excel.js'); await downloadMonth(ui.month, capF(monthName(ui.month))); toast('Excel listo'); }
+    catch (e) { if (e.name !== 'AbortError') { console.error(e); toast('No se pudo crear el Excel. Revisa tu internet.', 'error'); } }
+    el.disabled = false; el.textContent = 'Descargar Excel';
   },
   settings: () => settings(),
   theme: () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('lifeos_theme', t); } catch { /* */ } $('meta[name=theme-color]').content = t === 'dark' ? '#0F1B30' : '#E8EEF7'; settings(); },
@@ -573,9 +586,9 @@ async function settings() {
   sb.from('user_phones').select('phone').maybeSingle().then(({ data, error }) => {
     if ($('#ph')) $('#ph').innerHTML = error ? 'No se pudo revisar tu celular.' : data ? `<p>${esc(data.phone)}, con la misma contraseña.</p><button class="btn quiet sm" style="margin-top:8px" data-a="phoneoff">Quitar</button>` : '<form data-form="phone" class="inline"><input name="phone" type="tel" autocomplete="tel" aria-label="Tu celular" placeholder="987 654 321" required><button class="btn sm">Guardar</button></form>';
   });
-  const { data, error } = await sb.from('telegram_links').select('chat_id,remind_bills,remind_close').maybeSingle();
+  const { data, error } = await sb.from('telegram_links').select('chat_id,remind_bills,remind_close,remind_budget').maybeSingle();
   if (!$('#tg')) return;
-  $('#tg').innerHTML = error ? 'No se pudo revisar la conexión.' : data ? '<p>Conectado. Escríbele "cena 50, Jason 15" y aparece aquí.</p>' + [['remind_bills', 'Avisarme un día antes de cada pago fijo'], ['remind_close', 'Mandarme el cierre del mes cada día 1']].map(([k, l]) => `<label class="check"><input type="checkbox" data-a="remindset" data-k="${k}" ${data[k] ? 'checked' : ''}><span>${l}</span></label>`).join('') + '<p>Llegan a las 9 de la mañana.</p><div class="tools" style="margin-top:8px"><button class="btn sm" data-a="tgtest">Enviarme una prueba</button><button class="btn quiet sm" data-a="tgoff">Desconectar</button></div>' : '<p>Registra gastos con un mensaje, sin abrir la app.</p><button class="btn sm" style="margin-top:8px" data-a="tgconnect">Conectar Telegram</button>';
+  $('#tg').innerHTML = error ? 'No se pudo revisar la conexión.' : data ? '<p>Conectado. Escríbele "cena 50, Jason 15" y aparece aquí.</p>' + [['remind_bills', 'Avisarme un día antes de cada pago fijo'], ['remind_close', 'Mandarme el cierre del mes cada día 1'], ['remind_budget', 'Avisarme al llegar al 80% de un límite']].map(([k, l]) => `<label class="check"><input type="checkbox" data-a="remindset" data-k="${k}" ${data[k] ? 'checked' : ''}><span>${l}</span></label>`).join('') + '<p>Los de pagos y cierre llegan a las 9 de la mañana.</p><div class="tools" style="margin-top:8px"><button class="btn sm" data-a="tgtest">Enviarme una prueba</button><button class="btn quiet sm" data-a="tgoff">Desconectar</button></div>' : '<p>Registra gastos con un mensaje, sin abrir la app.</p><button class="btn sm" style="margin-top:8px" data-a="tgconnect">Conectar Telegram</button>';
 }
 
 document.addEventListener('click', (e) => {
@@ -598,6 +611,7 @@ document.addEventListener('change', async (e) => {
 });
 document.addEventListener('input', (e) => {
   if (e.target.name === 'q') { ui.draft = e.target.value; $('#read').innerHTML = quickRead(); }
+  if (['amount', 'currency'].includes(e.target.name) && e.target.form?.dataset.form === 'rec') $('#fx').innerHTML = fxHint(e.target.form.amount.value, e.target.form.currency.value);
   if (e.target.dataset.input === 'search') { ui.query = e.target.value; mountSheet($('#sheet'), ui.month, { notify: toast, query: ui.query }); }
   const showWhen = (id, on) => { const x = e.target.form?.querySelector(`[data-when=${id}]`); if (x) { x.hidden = !on; if (on) x.querySelector('input')?.focus(); } };
   if (e.target.closest('[data-form=debt]') && ['who', 'why'].includes(e.target.name)) showWhen(e.target.name, e.target.value === 'otro');

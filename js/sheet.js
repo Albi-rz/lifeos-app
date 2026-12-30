@@ -1,7 +1,7 @@
 // Hoja tipo Excel: teclado, pegar desde Excel, copiar, deshacer
 import { state, mutate, localDate } from './store.js';
-import { EXPENSE_CATS, INCOME_CATS, parseAmount, parseEntry, guessCategory, norm, money } from './parser.js';
-import { monthTx, txDay, mine, sharesText, debtsOf, oweOf, payerIn, setPayer, ensureFriend, pending, makeTx, setShares, syncDebtInfo, removeTx, toDate, catLabel, catColor } from './model.js';
+import { isUsd, EXPENSE_CATS, INCOME_CATS, parseAmount, parseEntry, guessCategory, norm, money } from './parser.js';
+import { monthTx, txDay, mine, sharesText, debtsOf, oweOf, payerIn, setPayer, ensureFriend, rate, pending, makeTx, setShares, syncDebtInfo, removeTx, toDate, catLabel, catColor } from './model.js';
 
 const COLS = [
   { f: 'date', label: 'Fecha', w: 104 }, { f: 'name', label: 'Concepto', w: 200 }, { f: 'category', label: 'Categoría', w: 150 },
@@ -78,6 +78,7 @@ function draw() {
           const on = i === cur.r && j === cur.c, inBox = i >= box.r1 && i <= box.r2 && j >= box.c1 && j <= box.c2;
           let body = esc(text(r, c.f));
           if (c.f === 'category' && body) body = `<i class="dot" style="background:${catColor(r.category)}"></i>${body}`;
+          if (c.f === 'amount' && r.tx?.usd) body = `<small class="soft">$${r.tx.usd}</small> ${body}`;
           if (c.f === 'friends' && r.tx && oweOf(r.tx.id)) body = `<span class="${pending(oweOf(r.tx.id)) <= 0 ? 'settled' : 'owe'}">${body}</span>`;
           else if (c.f === 'friends' && r.tx) body = debtsOf(r.tx.id).map((d) => { const n = state.friends.find((x) => x.id === d.friend_id)?.name; return `<span class="${pending(d) <= 0 ? 'settled' : ''}">${esc(n)} ${d.amount}</span>`; }).join(', ');
           return `<td data-c="${j}" role="gridcell" class="${[c.num && 'num', on && 'on', inBox && (box.r1 !== box.r2 || box.c1 !== box.c2) && 'sel', c.ro && 'ro', c.f === 'amount' && r.type === 'income' && 'inc'].filter(Boolean).join(' ')}">${body}</td>`;
@@ -136,7 +137,13 @@ function setCell(k, f, raw) {
   let t = txOf(k), v = raw;
   if (f === 'mine') return k;
   if (f === 'date') { v = parseDay(raw); if (!v) { if (!raw && !t) return k; throw new Error(`No entiendo la fecha "${raw}". Usa día/mes/año.`); } }
-  if (f === 'amount') { v = raw ? Math.abs(parseAmount(raw)) : null; if (Number.isNaN(v)) throw new Error(`"${raw}" no es un monto.`); }
+  let usd = null;
+  if (f === 'amount') {
+    const dollars = raw && isUsd(raw);
+    v = raw ? Math.abs(parseAmount(dollars ? raw.replace(/us\s*\$|\$|usd|d[oó]lar(es)?/gi, '') : raw)) : null;
+    if (Number.isNaN(v)) throw new Error(`"${raw}" no es un monto.`);
+    if (dollars && v) { if (!rate()) throw new Error('Todavía no tengo el tipo de cambio. Escribe el monto en soles.'); usd = v; v = money(v * rate()); }
+  }
   if (f === 'type') v = /^(i|\+)/i.test(raw) ? 'income' : 'expense';
   if (f === 'category' && raw) v = [...EXPENSE_CATS, ...INCOME_CATS].find((c) => norm(c) === norm(raw)) || raw;
   if (!t) {
@@ -145,11 +152,12 @@ function setCell(k, f, raw) {
     if (!drafts[k]) { nk = 'd' + ++seq; drafts[nk] = defaults(k); order.push(nk); }
     const d = drafts[nk];
     d[f] = v;
+    if (usd) d.usd = usd;
     if (d.name && d.amount > 0) {
       const who = payerIn(d.friends), shares = who ? [] : parseShares(d.friends, d.amount);
       if (who && d.type === 'income') throw new Error('Un ingreso no se divide entre amigos.');
       if (shares.length && d.type === 'income') throw new Error('Un ingreso no se divide entre amigos.');
-      t = makeTx({ name: d.name, category: d.category || guessCategory(d.name, d.type), amount: d.amount, type: d.type, day: d.date });
+      t = makeTx({ name: d.name, category: d.category || guessCategory(d.name, d.type), amount: d.amount, type: d.type, day: d.date, usd: d.usd });
       if (shares.length) setShares(t, shares);
       if (who) setPayer(t, ensureFriend(who));
       order[order.indexOf(nk)] = 't' + t.id; delete drafts[nk];
@@ -162,6 +170,7 @@ function setCell(k, f, raw) {
     if (!v) throw new Error('El monto tiene que ser mayor a cero.');
     if (money(Math.abs(t.amount) - mine(t)) > v) throw new Error('Tus amigos deben más que ese monto. Cambia primero la columna Amigos.');
     t.amount = t.type === 'income' ? v : -v;
+    if (usd) t.usd = usd;
     syncDebtInfo(t);
   }
   if (f === 'type') { if (v === 'income' && (debtsOf(t.id).length || oweOf(t.id))) throw new Error('Un ingreso no se divide entre amigos.'); if (v !== t.type) { t.type = v; t.amount = -t.amount; t.category = guessCategory(t.name, v); } }

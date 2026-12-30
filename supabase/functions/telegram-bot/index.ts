@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { parseEntry, norm, money, findFriend } from './parser.js';
+import { parseEntry, norm, money, findFriend, isUsd } from './parser.js';
 
 const TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
 const SB_URL = Deno.env.get('SUPABASE_URL')!;
@@ -8,7 +8,7 @@ const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 const COLORS = ['#0E8F73', '#C2410C', '#B4338A', '#1D74C4', '#8A6A00', '#6D4AD9', '#A83250', '#3F7A1F'];
 const S = (n: number) => `S/ ${n.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`;
-const HELP = 'Escríbeme así:\n\ncena 50, Jason 15, Aldair 20\ntaxi 12 ayer\ncena 60 entre Jason y Aldair\nJason me debe 15\nJason pagó 15\n\nCuando paga otro:\ncena 60 pagó Jason, mi parte 20\nJason me prestó 100\nle pagué 20 a Jason\n\nmercado 80 pareja\nsueldo 2500\n\n/deben  quién te debe y a quién le debes\n/mes  cómo va tu mes';
+const HELP = 'Escríbeme así:\n\ncena 50, Jason 15, Aldair 20\ntaxi 12 ayer\nClaude 20 dólares\ncena 60 entre Jason y Aldair\nJason me debe 15\nJason pagó 15\n\nCuando paga otro:\ncena 60 pagó Jason, mi parte 20\nJason me prestó 100\nle pagué 20 a Jason\n\nmercado 80 pareja\nsueldo 2500\n\n/deben  quién te debe y a quién le debes\n/mes  cómo va tu mes';
 
 let last = 0;
 const newId = () => (last = Math.max(last + 1, Date.now() * 1000 + Math.floor(Math.random() * 900)));
@@ -110,10 +110,27 @@ async function monthText(user_id: string) {
   return `Este mes gastaste ${S(money(own))}${paid > own ? `, y pusiste ${S(money(paid - own))} por tus amigos` : ''}.${both ? `\nIncluye ${S(money(both))} de tu parte con ${c.partner}.` : ''}${inc ? `\nIngresos: ${S(money(inc))}` : ''}${top.length ? '\n\n' + top.join('\n') : ''}`;
 }
 
+// soles por dolar de hoy; solo se consulta si la frase habla de dolares
+async function rateFor(line: string) {
+  if (!isUsd(line)) return null;
+  const r = await db.rpc('usd_rate', { p_day: day(limaNow()) });
+  if (r.error) console.error('Cambio:', r.error.message);
+  return r.error ? null : Number(r.data) || null;
+}
+// avisa una sola vez por categoria al llegar al 80% y al 100% del limite
+async function warnBudgets(chat: number, user_id: string) {
+  const l = must(await db.from('telegram_links').select('remind_budget').eq('chat_id', chat).maybeSingle()) as any;
+  if (!l?.remind_budget) return;
+  for (const a of must(await db.rpc('claim_budget_alerts', { p_user: user_id, p_day: day(limaNow()) })) as any[] ?? []) {
+    const cat = a.category === 'Educacion' ? 'Educación' : a.category, spent = money(Number(a.spent)), top = Number(a.budget);
+    await say(chat, a.level === 100 ? `Llegaste a tu límite de ${cat}: ${S(spent)} de ${S(top)}.` : `Ojo, ${cat} va en ${Math.round((spent / top) * 100)}% de tu límite. Te quedan ${S(money(top - spent))} este mes.`);
+  }
+}
+
 async function register(chat: number, user_id: string, line: string) {
   const fs = await friendsOf(user_id), c = await pairOf(user_id);
   const today = limaNow();
-  const p: any = parseEntry(line, { friends: fs, today, partner: c?.partner });
+  const p: any = parseEntry(line, { friends: fs, today, partner: c?.partner, rate: await rateFor(line) });
   if (p.kind === 'error') return say(chat, p.message);
   if (p.doubts.length) { // la frase viaja en el propio mensaje, asi la respuesta sabe que registrar
     const { name, like } = p.doubts[0];
@@ -121,7 +138,8 @@ async function register(chat: number, user_id: string, line: string) {
   }
   const when = day(p.date), isToday = when === day(today);
   const created_at = isToday ? new Date().toISOString() : `${when}T17:00:00Z`;
-  const suffix = isToday ? '' : ` (${when.split('-').reverse().slice(0, 2).join('/')})`;
+  const usd = p.usd ? ` (US$ ${p.usd} a ${p.rate.toFixed(2)})` : '';
+  const suffix = usd + (isToday ? '' : ` (${when.split('-').reverse().slice(0, 2).join('/')})`);
 
   if (p.kind === 'shared' || p.kind === 'sharedpay') {
     const pay = p.kind === 'sharedpay', owed = money(p.mine ? -c.balance : c.balance), n = pay ? p.amount ?? owed : p.amount, id = newId();
@@ -151,7 +169,7 @@ async function register(chat: number, user_id: string, line: string) {
 
   if (p.kind === 'owe') {
     const had = fs.length, f = await ensureFriend(user_id, p.friend, fs), id = newId(), tid = p.loan ? null : newId();
-    if (tid) must(await db.from('transactions').insert({ id: tid, user_id, name: p.concept, category: p.category, amount: -p.amount, type: 'expense', icon: '💳', iconbg: 'rgba(239,68,68,0.15)', created_at }));
+    if (tid) must(await db.from('transactions').insert({ id: tid, user_id, name: p.concept, category: p.category, amount: -p.amount, type: 'expense', icon: '💳', iconbg: 'rgba(239,68,68,0.15)', created_at, usd: p.usd ?? null }));
     const { error } = await db.from('debts').insert({ id, user_id, friend_id: f.id, transaction_id: tid, concept: p.concept, amount: p.amount, debt_date: when, direction: 'owe' });
     if (error) { if (tid) await db.from('transactions').delete().eq('id', tid).eq('user_id', user_id); throw new Error(error.message); }
     const all = left(await openDebts(user_id, f.id, 'owe'));
@@ -172,7 +190,7 @@ async function register(chat: number, user_id: string, line: string) {
     return say(chat, `${owe}\nPor ${p.concept.toLowerCase()}${suffix}${extra}`, debts.length <= 3 ? `d:${debts.map((d) => d.id).join(',')}` : undefined);
   }
   const inc = p.kind === 'income', id = newId();
-  must(await db.from('transactions').insert({ id, user_id, name: p.concept, category: p.category, amount: inc ? p.amount : -p.amount, type: p.kind, icon: inc ? '💰' : '💳', iconbg: inc ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)', created_at }));
+  must(await db.from('transactions').insert({ id, user_id, name: p.concept, category: p.category, amount: inc ? p.amount : -p.amount, type: p.kind, icon: inc ? '💰' : '💳', iconbg: inc ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)', created_at, usd: p.usd ?? null }));
   if (debts.length) {
     const { error } = await db.from('debts').insert(debts.map((d) => ({ ...d, transaction_id: id })));
     if (error) { await db.from('transactions').delete().eq('id', id).eq('user_id', user_id); throw new Error(error.message); }
@@ -209,7 +227,7 @@ async function handle(u: any) {
     const [k, ids] = String(u.callback_query.data ?? '').split(':');
     if (k === 'y' || k === 'n') {
       const line = String(msg.text ?? '').split('\n')[0], fs = await friendsOf(user_id);
-      const name = (parseEntry(line, { friends: fs, today: limaNow(), partner: (await pairOf(user_id))?.partner }) as any).doubts?.[0]?.name;
+      const name = (parseEntry(line, { friends: fs, today: limaNow(), partner: (await pairOf(user_id))?.partner, rate: await rateFor(line) }) as any).doubts?.[0]?.name;
       await tg('answerCallbackQuery', { callback_query_id: u.callback_query.id });
       if (!name || !/\?$/.test(msg.text)) return;
       const f = fs.find((x) => x.id === Number(ids));
@@ -217,7 +235,8 @@ async function handle(u: any) {
       if (k === 'y') must(await db.from('friends').update({ aliases: [...f!.aliases, name] }).eq('id', f!.id).eq('user_id', user_id));
       else must(await db.from('friends').insert({ id: newId(), user_id, name, color: COLORS[fs.length % COLORS.length] }));
       await tg('editMessageText', { chat_id: chat, message_id: msg.message_id, text: k === 'y' ? `Anotado: ${name} es ${f!.name}.` : `${name} agregado a tus amigos.` });
-      return register(chat, user_id, line);
+      await register(chat, user_id, line);
+      return warnBudgets(chat, user_id);
     }
     const list = (ids ?? '').split(',').map(Number).filter(Number.isSafeInteger);
     if (list.length && k === 's') { const c = await pairOf(user_id); if (c) must(await db.from('shared_expenses').delete().eq('couple_id', c.couple_id).in('id', list)); }
@@ -233,6 +252,7 @@ async function handle(u: any) {
   for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 20)) {
     try { await register(chat, user_id, line); } catch (e) { console.error(e); await say(chat, `No se guardó "${line}". Inténtalo otra vez.`); }
   }
+  await warnBudgets(chat, user_id);
 }
 
 Deno.serve(async (req) => {

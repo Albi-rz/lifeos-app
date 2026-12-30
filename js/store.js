@@ -19,7 +19,8 @@ const TABLES = {
   budgets: { key: (r) => r.category, conflict: 'user_id,category', match: (r) => ({ category: r.category }) },
   savings_goals: { key: (r) => r.id },
   couple_members: { key: (r) => r.user_id, shared: true },
-  shared_expenses: { key: (r) => r.id, shared: true }
+  shared_expenses: { key: (r) => r.id, shared: true },
+  fx_rates: { key: (r) => r.day, shared: true }
 };
 const NAMES = Object.keys(TABLES);
 export const state = { user: null, status: 'ok' };
@@ -138,7 +139,8 @@ async function doLoad() {
     const { error } = await sb.rpc('generate_recurring', { p_today: localDate() });
     if (error) console.error('Pagos fijos:', error);
     const since = new Date(); since.setDate(since.getDate() - 400);
-    const order = { habit_logs: (q) => q.gte('log_date', localDate(since)).order('log_date') };
+    const month = new Date(); month.setDate(month.getDate() - 60);
+    const order = { fx_rates: (q) => q.gte('day', localDate(month)).order('day'), habit_logs: (q) => q.gte('log_date', localDate(since)).order('log_date') };
     const all = await Promise.all(NAMES.map((n) => fetchAll(n, order[n] || (n === 'budgets' ? (q) => q.order('category') : n === 'user_progress' || n === 'couple_members' ? undefined : (q) => q.order('id')))));
     // si cambiaste algo mientras descargaba, no lo pisamos
     if (state.user !== user || read(boxKey(), []).length) return false;

@@ -78,3 +78,12 @@ test('lo que debo yo', () => {
   r = w('mercado 80 pagó Ana'); assert.deepEqual([r.kind, r.amount, r.other, r.byPartner], ['shared', 80, 40, true]); assert.equal(w('mercado 80 pagó pareja, mi parte 30').other, 30);
   assert.deepEqual([w('le debo 20 a Ana por taxi').kind, w('le debo 20 a Ana por taxi').byPartner], ['shared', true]); assert.deepEqual([w('le pagué 40 a pareja').kind, w('le pagué 40 a pareja').mine], ['sharedpay', true]);
 });
+test('dolares', () => {
+  const fr = [{ name: 'Jason' }], q = (s, rate = 3.5) => parseEntry(s, { today, friends: fr, partner: 'Ana', rate });
+  for (const s of ['Claude 20 dólares', 'claude $20', '$20 claude', 'Claude US$ 20', 'claude 20 usd', '20 dolares claude', '20 dólares de claude', 'pagué 20 dólares en claude']) { const r = q(s); assert.deepEqual([r.kind, r.concept, r.amount, r.usd, r.category], ['expense', 'Claude', 70, 20, 'Servicios'], s + ' ' + JSON.stringify(r)); }
+  let r = q('hotel 100 dólares, Jason 30'); assert.deepEqual([r.amount, r.shares[0].amount], [350, 105]);
+  r = q('juego $10 pagó Jason, mi parte $5'); assert.deepEqual([r.kind, r.amount, r.usd], ['owe', 17.5, 5]);
+  r = q('hotel 100 usd pareja'); assert.deepEqual([r.kind, r.amount, r.other], ['shared', 350, 175]);
+  assert.equal(q('claude $20', null).kind, 'error'); assert.equal(q('taxi 20').usd, undefined); assert.equal(q('compré dólares 350').amount, 350);
+  r = q('cena 10 usd entre Jason y Aldo', 3.333); assert.ok(r.shares.reduce((a, s) => a + s.amount, 0) <= r.amount);
+});
