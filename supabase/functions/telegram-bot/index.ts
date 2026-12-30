@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { parseEntry, norm, money, findFriend, isUsd } from './parser.js';
+import { parseEntry, norm, money, findFriend, isUsd, fxText } from './parser.js';
 
 const TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
 const SB_URL = Deno.env.get('SUPABASE_URL')!;
@@ -8,7 +8,7 @@ const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 const COLORS = ['#0E8F73', '#C2410C', '#B4338A', '#1D74C4', '#8A6A00', '#6D4AD9', '#A83250', '#3F7A1F'];
 const S = (n: number) => `S/ ${n.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`;
-const HELP = 'Escríbeme así:\n\ncena 50, Jason 15, Aldair 20\ntaxi 12 ayer\nClaude 20 dólares\ncena 60 entre Jason y Aldair\nJason me debe 15\nJason pagó 15\n\nCuando paga otro:\ncena 60 pagó Jason, mi parte 20\nJason me prestó 100\nle pagué 20 a Jason\n\nmercado 80 pareja\nsueldo 2500\n\n/deben  quién te debe y a quién le debes\n/mes  cómo va tu mes';
+const HELP = 'Escríbeme así:\n\ncena 50, Jason 15, Aldair 20\ntaxi 12 ayer\nClaude 20 dólares\nClaude 20 dólares a 3.75\ncena 60 entre Jason y Aldair\nJason me debe 15\nJason pagó 15\n\nCuando paga otro:\ncena 60 pagó Jason, mi parte 20\nJason me prestó 100\nle pagué 20 a Jason\n\nmercado 80 pareja\nsueldo 2500\n\n/deben  quién te debe y a quién le debes\n/mes  cómo va tu mes';
 
 let last = 0;
 const newId = () => (last = Math.max(last + 1, Date.now() * 1000 + Math.floor(Math.random() * 900)));
@@ -140,7 +140,7 @@ async function register(chat: number, user_id: string, line: string) {
   }
   const when = day(p.date), isToday = when === day(today);
   const created_at = isToday ? new Date().toISOString() : `${when}T17:00:00Z`;
-  const usd = p.usd ? ` (US$ ${p.usd} a ${p.rate.toFixed(2)})` : '';
+  const usd = p.usd ? ` (US$ ${p.usd} a ${fxText(p.rate)})` : '';
   const suffix = usd + (isToday ? '' : ` (${when.split('-').reverse().slice(0, 2).join('/')})`);
 
   if (p.kind === 'shared' || p.kind === 'sharedpay') {
@@ -158,7 +158,7 @@ async function register(chat: number, user_id: string, line: string) {
     const ds = await openDebts(user_id, f.id, my ? 'owe' : 'lent');
     // lo que esta en dolares se pasa a soles con el cambio del dia del pago
     const usdTotal = money(ds.reduce((a, d) => a + (d.usd ? d.usd - d.usd_paid : 0), 0));
-    const r = usdTotal ? (await rates(true)).rateOn!(p.date) : null;
+    const r = usdTotal ? (p.ownRate ? p.rate : (await rates(true)).rateOn!(p.date)) : null;
     if (r) for (const d of ds) if (d.usd) d.amount = money(d.paid_amount + (d.usd - d.usd_paid) * r);
     const owed = left(ds);
     if (p.amount && Math.abs(p.amount - owed) <= 0.05) p.amount = null; // centimos de redondeo
@@ -173,17 +173,17 @@ async function register(chat: number, user_id: string, line: string) {
       if (d.usd && my && d.transaction_id) must(await db.from('transactions').update({ amount: -d.amount }).eq('id', d.transaction_id).eq('user_id', user_id));
       rest = money(rest - x);
     }
-    const now = money(owed - (p.amount ?? owed)), fx = usdTotal && r ? ` ${p.amount ? 'Dólar' : `Eran US$ ${usdTotal}`} a ${r.toFixed(3)}${isToday ? '' : ` del ${when.split('-').reverse().slice(0, 2).join('/')}`}.` : '';
+    const now = money(owed - (p.amount ?? owed)), fx = usdTotal && r ? ` ${p.amount ? 'Dólar' : `Eran US$ ${usdTotal}`} a ${fxText(r)}${isToday || p.ownRate ? '' : ` del ${when.split('-').reverse().slice(0, 2).join('/')}`}.` : '';
     return say(chat, my ? `Le pagaste ${S(p.amount ?? owed)} a ${f.name}. ${now ? `Todavía le debes ${S(now)}.` : 'Ya no le debes nada.'}${fx}` : `${f.name} te pagó ${S(p.amount ?? owed)}. ${now ? `Todavía debe ${S(now)}.` : 'Ya no te debe nada.'}${fx}`);
   }
 
   if (p.kind === 'owe') {
     const had = fs.length, f = await ensureFriend(user_id, p.friend, fs), id = newId(), tid = p.loan ? null : newId();
     if (tid) must(await db.from('transactions').insert({ id: tid, user_id, name: p.concept, category: p.category, amount: -p.amount, type: 'expense', icon: '💳', iconbg: 'rgba(239,68,68,0.15)', created_at, usd: p.usd ?? null }));
-    const { error } = await db.from('debts').insert({ id, user_id, friend_id: f.id, transaction_id: tid, concept: p.concept, amount: p.amount, debt_date: when, direction: 'owe', usd: p.usd ?? null });
+    const { error } = await db.from('debts').insert({ id, user_id, friend_id: f.id, transaction_id: tid, concept: p.concept, amount: p.amount, debt_date: when, direction: 'owe', usd: p.ownRate ? null : p.usd ?? null });
     if (error) { if (tid) await db.from('transactions').delete().eq('id', tid).eq('user_id', user_id); throw new Error(error.message); }
     const all = left(await openDebts(user_id, f.id, 'owe'));
-    return say(chat, `${p.loan ? `${f.name} te prestó ${S(p.amount)}${suffix}` : `Guardado: ${p.concept} ${S(p.amount)}${suffix}\nPagó ${f.name}. Cuenta en tu mes porque es tu parte.`}\n\nLe debes ${S(all)} a ${f.name}${all > p.amount ? ' en total' : ''}.${p.usd ? ' Se fija en soles el día que le pagues.' : ''}${fs.length > had ? `\n\nAmigo nuevo: ${f.name}` : ''}`, tid ? `t:${tid}` : `d:${id}`);
+    return say(chat, `${p.loan ? `${f.name} te prestó ${S(p.amount)}${suffix}` : `Guardado: ${p.concept} ${S(p.amount)}${suffix}\nPagó ${f.name}. Cuenta en tu mes porque es tu parte.`}\n\nLe debes ${S(all)} a ${f.name}${all > p.amount ? ' en total' : ''}.${p.usd && !p.ownRate ? ' Se fija en soles el día que le pagues.' : ''}${fs.length > had ? `\n\nAmigo nuevo: ${f.name}` : ''}`, tid ? `t:${tid}` : `d:${id}`);
   }
 
   const news: string[] = [];

@@ -44,11 +44,11 @@ const usdOf = (t) => (t.usd && rate() && Math.abs(Math.abs(t.amount) - t.usd * r
 export const usdLeft = (d) => (d.usd ? money(d.usd - (d.usd_paid || 0)) : 0);
 export const usdOwed = (friendId, owe = true) => money(state.debts.filter((d) => d.friend_id === friendId && isOwe(d) === owe && pending(d) > 0).reduce((a, d) => a + usdLeft(d), 0));
 // pone lo que debes en dolares al cambio 'r'
-export function revalue(friendId, r) {
-  for (const d of state.debts) if (d.friend_id === friendId && isOwe(d) && d.usd && usdLeft(d) > 0) {
+export function revalue(friendId, r, owe = true) {
+  for (const d of state.debts) if (d.friend_id === friendId && isOwe(d) === owe && d.usd && usdLeft(d) > 0) {
     d.amount = money((d.paid_amount || 0) + usdLeft(d) * r);
     const t = state.transactions.find((x) => x.id === d.transaction_id);
-    if (t) t.amount = -d.amount;
+    if (t && owe) t.amount = -d.amount;
   }
 }
 export const recPen = (r) => (r.currency === 'USD' ? money(Math.abs(r.amount) * (rate() || 0)) : Math.abs(r.amount));
@@ -161,13 +161,13 @@ export function setShares(t, shares) {
 const newDebt = (friend_id, transaction_id, concept, amount, day, direction = 'lent', usd = null) => ({ usd, usd_paid: 0, id: newId(), friend_id, transaction_id, concept, amount, paid_amount: 0, paid_at: null, debt_date: day, direction });
 export function addDebt({ name, concept, amount, day, direction, usd }) { state.debts.push(newDebt(ensureFriend(name).id, null, concept, amount, day, direction, usd || null)); }
 // quien pago este gasto: null = tu. El monto del gasto es solo tu parte y eso es lo que debes
-export function setPayer(t, friend) {
+export function setPayer(t, friend, fixed = false) {
   const old = oweOf(t.id), amount = Math.abs(t.amount);
   if (!friend) { if (old) state.debts = state.debts.filter((d) => d !== old); return; }
   if (debtsOf(t.id).length) throw new Error('Si pagó otra persona, tus amigos no te deben a ti. Quita primero lo que te deben.');
   if (old && old.friend_id === friend.id) return syncDebtInfo(t);
   if (old) state.debts = state.debts.filter((d) => d !== old);
-  state.debts.push(newDebt(friend.id, t.id, t.name, amount, txDay(t), 'owe', usdOf(t)));
+  state.debts.push(newDebt(friend.id, t.id, t.name, amount, txDay(t), 'owe', fixed ? null : usdOf(t)));
 }
 // texto de la columna Amigos: "Jason 15, Aldair 20" (te deben) o "Pagó Jason" (le debes)
 export const payerIn = (text) => String(text || '').trim().match(/^(?:lo\s+)?pag[oó]\s+([^\d,]+)$/iu)?.[1].trim() || null;
@@ -219,8 +219,8 @@ export function applyEntry(p) {
     return 'Deuda guardada';
   }
   if (p.kind === 'owe') {
-    if (p.loan) addDebt({ name: p.friend, concept: p.concept, amount: p.amount, day, direction: 'owe', usd: p.usd });
-    else setPayer(makeTx({ name: p.concept, category: p.category, amount: p.amount, type: 'expense', day, usd: p.usd }), ensureFriend(p.friend));
+    if (p.loan) addDebt({ name: p.friend, concept: p.concept, amount: p.amount, day, direction: 'owe', usd: p.ownRate ? null : p.usd });
+    else setPayer(makeTx({ name: p.concept, category: p.category, amount: p.amount, type: 'expense', day, usd: p.usd }), ensureFriend(p.friend), p.ownRate);
     return `Le debes S/ ${p.amount} a ${friendByName(p.friend).name}`;
   }
   if (p.kind === 'mypay') {
@@ -243,6 +243,7 @@ export function applyEntry(p) {
   }
   const f = friendByName(p.friend);
   if (!f) throw new Error(`No tienes a nadie llamado ${p.friend}.`);
+  if (p.ownRate) revalue(f.id, p.rate, false);
   if (owedBy(f.id) <= 0) throw new Error(`${f.name} no te debe nada.`);
   if (p.amount && p.amount > owedBy(f.id)) throw new Error(`${f.name} solo te debe S/ ${owedBy(f.id)}.`);
   payFriend(f.id, p.amount);

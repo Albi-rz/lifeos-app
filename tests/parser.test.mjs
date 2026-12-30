@@ -94,3 +94,14 @@ test('dolares por fecha', () => {
   assert.deepEqual(parseEntry('Jason me debe 20 dólares', o).shares, [{ name: 'Jason', amount: 72, usd: 20 }]);
   const r = parseEntry('le pagué 20 dólares a Jason', o); assert.deepEqual([r.kind, r.amount, r.usd], ['mypay', 72, 20]);
 });
+test('cambio escrito a mano', () => {
+  const q = (s, o = {}) => parseEntry(s, { today, friends: [{ name: 'Jason' }], rate: 3.5, ...o });
+  for (const s of ['claude 20 dólares a 3.75', 'claude $20 tc 3.75', 'claude 20 usd, tipo de cambio 3,75', 'claude $20 al cambio de 3.75', 'claude $20 a 3.75 ayer']) { const r = q(s, { rate: null }); assert.deepEqual([r.kind, r.concept, r.amount, r.usd, r.rate], ['expense', 'Claude', 75, 20, 3.75], s + JSON.stringify(r)); }
+  assert.equal(q('claude $20 a 3.5075').amount, 70.15);
+  for (const s of ['le pagué a Jason a 3.75', 'le pagué a Jason tc 3.75', 'le pagué a Jason ayer a 3.75']) { const r = q(s); assert.deepEqual([r.kind, r.friend, r.amount, r.rate, r.ownRate], ['mypay', 'Jason', null, 3.75, true], s + JSON.stringify(r)); }
+  let r = q('le pagué 20 dólares a Jason a 3.75'); assert.deepEqual([r.kind, r.friend, r.amount], ['mypay', 'Jason', 75]);
+  r = q('le debo 20 dólares a Jason por hotel'); assert.deepEqual([r.amount, r.ownRate], [70, false]);
+  assert.equal(q('le pagué 3.50 a Jason').amount, 3.5); assert.equal(q('le pagué a Jason 3.50').amount, 3.5); assert.equal(q('pan 3.50').amount, 3.5); assert.equal(q('Jason pagó tc 3.75').ownRate, true);
+  assert.equal(q('cambio 3.50').kind, 'expense'); assert.equal(q('compré dólares 350').rate, undefined);
+  assert.deepEqual(q('hotel 100 dólares, Jason 30').shares[0].amount, 105);
+});

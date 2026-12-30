@@ -1,5 +1,5 @@
 import { sb, link, state, on, mutate, load, loadLocal, flush, newId, localDate } from './store.js';
-import { parseEntry, parseAmount, parsePhone, norm, money, EXPENSE_CATS, INCOME_CATS } from './parser.js';
+import { fxText, parseEntry, parseAmount, parsePhone, norm, money, EXPENSE_CATS, INCOME_CATS } from './parser.js';
 import * as M from './model.js';
 import { mountSheet, isEditing, startNewRow, undo as undoSheet, pasteRows } from './sheet.js';
 
@@ -76,7 +76,7 @@ function notes(p) {
   return p.doubts.map((d) => `<div class="doubt"><span>¿"${esc(d.name)}" es ${esc(d.like.name)}?</span><button type="button" class="btn sm" data-a="same" data-n="${esc(d.name)}" data-id="${d.like.id}">Sí, es ${esc(d.like.name)}</button><button type="button" class="btn quiet sm" data-a="other" data-n="${esc(d.name)}">Es otra persona</button></div>`).join('')
     + (p.news.length && !['payment', 'mypay'].includes(p.kind) ? `<div class="read">Se agregará a tus amigos: ${esc(p.news.join(', '))}.</div>` : '');
 }
-const quickRead = () => { const v = ui.draft.trim() && parseEntry(ui.draft, known()); return readEntry() + (v?.usd ? `<div class="read">${D(v.usd)} son ${S(v.amount)} con el dólar a ${v.rate.toFixed(2)}.${v.kind === 'owe' ? ' Se fija el día que pagues.' : ''}</div>` : '') + (v ? notes(v) : '') + friendChips(); };
+const quickRead = () => { const v = ui.draft.trim() && parseEntry(ui.draft, known()); return readEntry() + (v?.usd ? `<div class="read">${D(v.usd)} son ${S(v.amount)} con el dólar a ${fxText(v.rate)}.${v.kind === 'owe' && !v.ownRate ? ' Se fija el día que pagues.' : ''}</div>` : '') + (v ? notes(v) : '') + friendChips(); };
 function readEntry() {
   const v = ui.draft;
   if (!v.trim()) return `<div class="read">¿Pagó otro? Escribe "cena 60 pagó Jason, mi parte 20". También entiende "taxi 12 ayer" o "le pagué 20 a Jason".</div>`;
@@ -315,10 +315,10 @@ const TYPE = [['expense', 'Gasto'], ['income', 'Ingreso']];
 const byId = (t, id) => state[t].find((r) => r.id === +id);
 const amountOf = (v) => { const n = parseAmount(v); if (!(n > 0)) throw new Error('Escribe un monto mayor a cero.'); return n; };
 
-const fxNow = () => { const i = M.rateInfo(); if (!i) return ''; const m = Math.max(0, Math.round((Date.now() - new Date(i.updated_at || M.toDate(i.day))) / 6e4)); return `Dólar a S/ ${Number(i.usd_pen).toFixed(3)}, actualizado ${m < 2 ? 'ahora' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `el ${dayLabel(i.day).toLowerCase()}`}.`; };
+const fxNow = () => { const i = M.rateInfo(); if (!i) return ''; const m = Math.max(0, Math.round((Date.now() - new Date(i.updated_at || M.toDate(i.day))) / 6e4)); return `Dólar a S/ ${fxText(i.usd_pen)}, actualizado ${m < 2 ? 'ahora' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `el ${dayLabel(i.day).toLowerCase()}`}.`; };
 const fxHint = (v, cur) => { if (cur !== 'USD') return ''; const n = parseAmount(v || ''); if (!M.rate()) return 'Se pasará a soles cuando tenga el tipo de cambio.'; return `${n > 0 ? `Hoy serían ${S(money(n * M.rate()))}. ` : ''}Se pasa a soles solo, con el cambio del día en que toca.`; };
 const FORMS = {
-  tx(id) { const t = byId('transactions', id); form('Editar movimiento', 'tx', id, `${field('Concepto', 'name', t.name, 'required')}<div class="two">${field(t.usd ? 'Monto en soles' : 'Monto', 'amount', Math.abs(t.amount), 'inputmode="decimal" required')}${field('Fecha', 'day', M.txDay(t), 'type="date" required')}</div>${t.usd ? `<p class="small soft">Fueron ${D(t.usd)}. ${M.oweOf(t.id)?.usd && M.pending(M.oweOf(t.id)) > 0 ? 'Se ajusta solo con el cambio hasta que pagues. Si lo cambias aquí, queda fijo en soles.' : 'Si tu banco te cobró otro monto en soles, corrígelo aquí.'}</p>` : ''}${select('Categoría', 'category', catOpts(t.type, t.category), t.category)}${t.type === 'income' ? '' : `${select('Quién pagó', 'payer', [['', 'Yo'], ...state.friends.map((f) => [f.id, f.name]), ['otro', 'Otra persona']], M.oweOf(t.id)?.friend_id || '')}${showIf('payer', false, field('Nombre', 'newname', '', 'maxlength="60" placeholder="Se agrega a tus amigos"'))}<div data-if="me" ${M.oweOf(t.id) ? 'hidden' : ''}>${field('Te deben', 'friends', M.oweOf(t.id) ? '' : M.sharesText(t), 'placeholder="Jason 15, Aldair 20"')}</div><p class="small soft" data-if="other" ${M.oweOf(t.id) ? '' : 'hidden'}>En el monto pon solo tu parte: eso es lo que le debes.</p>`}`, { del: 'deltx' }); },
+  tx(id) { const t = byId('transactions', id); form('Editar movimiento', 'tx', id, `${field('Concepto', 'name', t.name, 'required')}<div class="two">${field(t.usd ? 'Monto en soles' : 'Monto', 'amount', Math.abs(t.amount), 'inputmode="decimal" required')}${field('Fecha', 'day', M.txDay(t), 'type="date" required')}</div>${t.usd ? `${field('Tipo de cambio', 'rate', fxText(Math.abs(t.amount) / t.usd), `inputmode="decimal" autocomplete="off" data-usd="${t.usd}"`)}<p class="small soft">Fueron ${D(t.usd)}. ${M.oweOf(t.id)?.usd && M.pending(M.oweOf(t.id)) > 0 ? 'Se ajusta solo con el cambio hasta que pagues. Si lo cambias aquí, queda fijo en soles.' : 'Si tu banco usó otro cambio, corrige el cambio o el monto.'}</p>` : ''}${select('Categoría', 'category', catOpts(t.type, t.category), t.category)}${t.type === 'income' ? '' : `${select('Quién pagó', 'payer', [['', 'Yo'], ...state.friends.map((f) => [f.id, f.name]), ['otro', 'Otra persona']], M.oweOf(t.id)?.friend_id || '')}${showIf('payer', false, field('Nombre', 'newname', '', 'maxlength="60" placeholder="Se agrega a tus amigos"'))}<div data-if="me" ${M.oweOf(t.id) ? 'hidden' : ''}>${field('Te deben', 'friends', M.oweOf(t.id) ? '' : M.sharesText(t), 'placeholder="Jason 15, Aldair 20"')}</div><p class="small soft" data-if="other" ${M.oweOf(t.id) ? '' : 'hidden'}>En el monto pon solo tu parte: eso es lo que le debes.</p>`}`, { del: 'deltx' }); },
   rec(id) {
     const r = id ? byId('recurring_transactions', id) : { type: 'expense', frequency: 'monthly', next_date: localDate(), category: 'Servicios' };
     form(id ? 'Editar pago fijo' : 'Nuevo pago fijo', 'rec', id, `${field('Nombre', 'name', r.name || '', 'required placeholder="Alquiler"')}<div class="two">${field('Monto', 'amount', r.amount ? Math.abs(r.amount) : '', 'inputmode="decimal" required')}${select('Moneda', 'currency', [['PEN', 'Soles'], ['USD', 'Dólares']], r.currency || 'PEN')}</div><p class="small soft" id="fx">${fxHint(r.amount, r.currency)}</p>${select('Tipo', 'type', TYPE, r.type)}<div class="two">${select('Se repite', 'frequency', Object.entries(M.FREQ).map(([k, f]) => [k, f.label]), r.frequency)}${field('Próximo pago', 'next', r.next_date || localDate(), 'type="date" required')}</div>${select('Categoría', 'category', catOpts(r.type, r.category), r.category)}${id ? `<label class="check"><input type="checkbox" name="active" ${r.active === false ? '' : 'checked'}><span>Registrarlo solo cuando llegue la fecha</span></label>` : ''}`, { del: id && 'delrec' });
@@ -346,7 +346,7 @@ const FORMS = {
   // con dolares de por medio pregunta que dia pagaste: ese dia manda el cambio
   payusd(id, _, amount) {
     const f = byId('friends', id);
-    form(`${amount ? 'Pago a' : 'Pagar a'} ${esc(f.name)}`, 'payusd', id, `<p>Le debes ${D(M.usdOwed(f.id))}${solesOnly(f.id) ? ` y ${S(solesOnly(f.id))}` : ''}.</p>${field('Qué día pagaste', 'day', localDate(), `type="date" required max="${localDate()}"`)}<p class="quote" id="payfx"></p><input type="hidden" name="amount" value="${amount || ''}"><input type="hidden" name="rate">`, { save: 'Ya le pagué' });
+    form(`${amount ? 'Pago a' : 'Pagar a'} ${esc(f.name)}`, 'payusd', id, `<p>Le debes ${D(M.usdOwed(f.id))}${solesOnly(f.id) ? ` y ${S(solesOnly(f.id))}` : ''}.</p>${field('Qué día pagaste', 'day', localDate(), `type="date" required max="${localDate()}"`)}${field('Tipo de cambio', 'rate', '', 'inputmode="decimal" autocomplete="off"')}<p class="small soft">Sale solo con el del mercado. Si te dieron otro, escríbelo.</p><p class="quote" id="payfx"></p><input type="hidden" name="amount" value="${amount || ''}">`, { save: 'Ya le pagué' });
     payFx();
   },
   ipart(id) { const f = byId('friends', id); form(`Le pagué una parte a ${esc(f.name)}`, 'ipart', id, `<p class="soft">Le debes ${S(M.oweTo(f.id))}. Se descuenta de lo más antiguo.</p>${field('Cuánto le pagaste', 'amount', '', 'inputmode="decimal" required')}`); },
@@ -364,7 +364,7 @@ const SUBMIT = {
     const p = parseEntry(ui.draft, known());
     if (p.kind === 'error') { $('.read').textContent = p.message; $('.read').classList.add('bad'); return; }
     if (p.doubts.length) { $('.doubt').classList.add('ask'); $('.doubt button').focus(); return; }
-    if (p.kind === 'mypay') { const f = M.friendByName(p.friend); if (f && M.oweTo(f.id) > 0 && !(p.amount > M.oweTo(f.id) + 0.05)) { ui.draft = ''; ui.payer = false; const day = localDate(p.date), r = M.usdOwed(f.id) ? M.rateOn(day) : null; iPaid(f, p.amount ?? undefined, day, r); return render(); } }
+    if (p.kind === 'mypay') { const f = M.friendByName(p.friend); if (f && M.oweTo(f.id) > 0 && !(p.amount > M.oweTo(f.id) + 0.05)) { ui.draft = ''; ui.payer = false; const day = localDate(p.date), r = M.usdOwed(f.id) ? (p.ownRate ? p.rate : M.rateOn(day)) : null; iPaid(f, p.amount ?? undefined, day, r); return render(); } }
     const text = ui.draft; ui.draft = ''; ui.payer = false;
     if (!change(() => M.applyEntry(p))) { ui.draft = text; return; }
     const m = localDate(p.date).slice(0, 7); if (m !== ui.month && p.kind !== 'payment') { ui.month = m; }
@@ -419,8 +419,8 @@ const SUBMIT = {
     }, 'Gasto en pareja guardado');
   },
   payusd(d, id) {
-    const r = Number(d.rate);
-    if (!(r > 0)) return void toast('Espera un momento, estoy buscando el cambio de ese día.', 'error');
+    const r = fxOf(d.rate);
+    if (!r) return void toast('Escribe un tipo de cambio entre 2 y 8 soles. Ejemplo: 3.75', 'error');
     iPaid(byId('friends', id), Number(d.amount) || undefined, d.day, r);
   },
   settle(d) { const owed = -M.balance(); const m = change(() => { const c = M.couple(), n = M.balance(), a = amountOf(d.amount); if (a > Math.abs(n)) throw new Error(`El saldo es ${S(Math.abs(n))}.`); M.addShared({ concept: 'Pago', amount: a, other: a, day: localDate(), payer: n > 0 ? c.other.user_id : c.me.user_id, kind: 'payment' }); }, owed > 0 ? null : 'Pago guardado');
@@ -484,17 +484,23 @@ const SUBMIT = {
 /* ---------- cuando tu pagas: guardar y avisar ---------- */
 let lastPaid = null;
 const solesOnly = (id) => money(state.debts.filter((d) => d.friend_id === id && M.isOwe(d) && !d.usd).reduce((a, d) => a + M.pending(d), 0));
+const fxOf = (v) => { const n = Number(String(v).trim().replace(',', '.')); return n >= 2 && n <= 8 ? n : null; };
 let fxAsk = 0;
 async function payFx() {
   const f = $('[data-form=payusd]'); if (!f) return;
   const ask = ++fxAsk, id = +f.dataset.id, day = f.day.value, usd = M.usdOwed(id), rest = solesOnly(id);
-  f.rate.value = ''; $('#payfx').textContent = 'Buscando el cambio de ese día…';
-  const r = day ? await M.findRate(day) : null;
-  if (ask !== fxAsk || !f.isConnected) return;
-  if (!r) { $('#payfx').textContent = 'No encontré el cambio de ese día. Prueba con otra fecha.'; return; }
-  f.rate.value = r;
+  // lo que escribiste a mano manda aunque cambies la fecha; si lo borras y cambias la fecha, vuelve el del mercado
+  let r = f.rate.dataset.own ? fxOf(f.rate.value) : null;
+  if (f.rate.dataset.own && !r) { $('#payfx').textContent = 'Escribe un tipo de cambio entre 2 y 8 soles.'; return; }
+  if (!r) {
+    f.rate.value = ''; $('#payfx').textContent = 'Buscando el cambio de ese día…';
+    r = day ? await M.findRate(day) : null;
+    if (ask !== fxAsk || !f.isConnected) return;
+    if (!r) { $('#payfx').textContent = 'No encontré el cambio de ese día. Escríbelo tú.'; return; }
+    f.rate.value = fxText(r); r = fxOf(f.rate.value);
+  }
   const all = money(usd * r + rest), part = Number(f.amount.value);
-  $('#payfx').textContent = `${D(usd)} a ${r.toFixed(3)} son ${S(money(usd * r))}.${rest ? ` Con lo demás, ${S(all)}.` : ''}${part ? ` De eso pagaste ${S(Math.min(part, all))}.` : ''}`;
+  $('#payfx').textContent = `${D(usd)} a ${fxText(r)} son ${S(money(usd * r))}.${rest ? ` Con lo demás, ${S(all)}.` : ''}${part ? ` De eso pagaste ${S(Math.min(part, all))}.` : ''}`;
 }
 function iPaid(f, amount, day, r) {
   const usd = M.usdOwed(f.id);
@@ -503,7 +509,7 @@ function iPaid(f, amount, day, r) {
   const what = open.length === 1 ? `${/^(préstamo|deuda con)/i.test(open[0].concept) ? 'lo que te debía' : open[0].concept.toLowerCase()} del ${M.toDate(open[0].debt_date).toLocaleDateString('es-PE', { day: 'numeric', month: 'long' })}` : 'lo que te debía';
   let paid = n;
   const m = change(() => { if (usd && r) M.revalue(f.id, r); if (amount && amount >= M.oweTo(f.id) - 0.05) amount = undefined; paid = M.payFriend(f.id, amount, true, day); }, null);
-  if (m) paidNotice(f.name, f.phone, paid, usd && !amount ? `${what} (${D(usd)} a ${r.toFixed(3)})` : what, M.oweTo(f.id), m.undo);
+  if (m) paidNotice(f.name, f.phone, paid, usd && !amount ? `${what} (${D(usd)} a ${fxText(r)})` : what, M.oweTo(f.id), m.undo);
 }
 function paidNotice(name, phone, n, what, left, undo) {
   lastPaid = undo; $('#toast').className = '';
@@ -647,6 +653,13 @@ document.addEventListener('input', (e) => {
   if (e.target.closest('[data-form=debt]') && ['who', 'why'].includes(e.target.name)) showWhen(e.target.name, e.target.value === 'otro');
   if (e.target.closest('[data-form=debt]') && e.target.name === 'dir') showWhen('owe', e.target.value === 'owe');
   if (e.target.name === 'day' && e.target.closest('[data-form=payusd]')) payFx();
+  if (e.target.name === 'rate' && e.target.closest('[data-form=payusd]')) { if (e.target.value.trim()) { e.target.dataset.own = '1'; payFx(); } else { fxAsk++; delete e.target.dataset.own; $('#payfx').textContent = 'Escribe tu tipo de cambio.'; } }
+  // en un gasto en dolares, el cambio y el monto en soles se mueven juntos
+  if (e.target.closest('[data-form=tx]')?.rate) {
+    const f = e.target.form, usd = Number(f.rate.dataset.usd);
+    if (e.target.name === 'rate' && fxOf(f.rate.value)) f.amount.value = money(usd * fxOf(f.rate.value));
+    if (e.target.name === 'amount' && parseAmount(f.amount.value) > 0) f.rate.value = fxText(parseAmount(f.amount.value) / usd);
+  }
   if (e.target.name === 'payer' && e.target.closest('[data-form=tx]')) showWhen('payer', e.target.value === 'otro');
   if (e.target.name === 'payer' && e.target.closest('[data-form=tx]')) for (const x of e.target.form.querySelectorAll('[data-if]')) x.hidden = (x.dataset.if === 'me') === !!e.target.value;
   if (e.target.name === 'type' && e.target.closest('[data-form=rec]')) { const c = e.target.form.category; c.innerHTML = catOpts(e.target.value).map(([v, l]) => `<option value="${v}">${l}</option>`).join(''); }

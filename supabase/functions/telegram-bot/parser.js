@@ -105,8 +105,24 @@ const USD = /us\s*\$|\$|\busd\b|\bd[oó]lar(?:es)?(?![\p{L}])/giu;
 // "Claude 20 dolares" si; "compre dolares" es un gasto en soles
 export const isUsd = (text) => new RegExp(USD.source, 'iu').test(text) && !/(compr[eéoó]|compra|cambi[eéoó]|cambio|vend[ií]|venta)\s+(?:de\s+)?(?:\d+\s+)?d[oó]lar/iu.test(text);
 // opts.rate: soles por dolar ahora; opts.rateOn(fecha): el de otro dia. Todo sale en soles y p.usd recuerda los dolares
-function parseMoney(input, opts) {
-  if (!isUsd(String(input || ''))) return parse(input, opts);
+// cambio escrito a mano: "20 dólares a 3.75", "tc 3.75", "le pagué a Jason a 3.75"
+export const fxText = (n) => Number(n).toFixed(4).replace(/0$/, '');
+function takeRate(raw) {
+  const num = String.raw`(?:s\/\.?\s*)?([2-7][.,]\d{1,4})(?![\d.,]*\d)(?:\s*soles)?`;
+  // cada patron captura lo de antes (1) y el cambio (2); sin lookbehind, que falla en iPhone antiguos
+  const tries = [String.raw`^(.*?)[\s,]+(?:(?:a|al|con)\s+)?(?:(?:el\s+)?tipo\s+de\s+cambio|t\.?c\.?|cambio)(?:\s+(?:de|a))?\s*:?\s*${num}`];
+  if (isUsd(raw)) tries.push(String.raw`^(.*(?:${USD.source}).*?)[\s,]+a\s+${num}`);
+  tries.push(String.raw`^(\s*(?:ya\s+)?le\s+(?:pagu[eé]|devolv[ií]|cancel[eé])\s(?:.*\s)?a\s+\D+?)\s+a\s+${num}`);
+  for (const t of tries) {
+    const m = raw.match(new RegExp(t, 'iu'));
+    if (m) return { text: `${m[1]} ${raw.slice(m[0].length)}`.trim(), own: Number(m[2].replace(',', '.')) };
+  }
+  return { text: raw, own: null };
+}
+function parseMoney(raw, opts) {
+  const { text: input, own } = takeRate(String(raw || ''));
+  if (own) opts = { ...opts, rate: own, rateOn: null };
+  if (!isUsd(input)) { const p = parse(input, opts); return own && p.kind !== 'error' ? { ...p, rate: own, ownRate: true } : p; }
   const p = parse(String(input).replace(USD, ' ').replace(/\s+(?=[,;])/g, '').replace(/\s+/g, ' ').replace(/(\d) de (?=\D)/i, '$1 '), opts);
   if (p.kind === 'error') return p;
   if (!opts.rate) return { kind: 'error', message: 'Todavía no tengo el tipo de cambio. Escribe el monto en soles.' };
@@ -115,10 +131,10 @@ function parseMoney(input, opts) {
   if (p.amount) { p.usd = p.amount; p.amount = pen(p.amount); }
   if (p.other !== undefined) p.other = Math.min(pen(p.other), p.amount);
   if (p.total) p.total = pen(p.total);
-  if (p.shares) p.shares = p.shares.map((s) => ({ ...s, amount: pen(s.amount), ...(p.kind === 'debt' && { usd: s.amount }) }));
+  if (p.shares) p.shares = p.shares.map((s) => ({ ...s, amount: pen(s.amount), ...(p.kind === 'debt' && !own && { usd: s.amount }) }));
   const over = p.shares && p.amount ? money(p.shares.reduce((a, s) => a + s.amount, 0) - p.amount) : 0;
   if (over > 0) p.shares[0].amount = money(p.shares[0].amount - over); // centimos de redondeo
-  p.rate = rate;
+  p.rate = rate; p.ownRate = !!own;
   return p;
 }
 export function parseEntry(input, opts = {}) {
